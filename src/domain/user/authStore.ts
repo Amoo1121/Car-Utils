@@ -1,7 +1,7 @@
 import { emptyStore } from "../store/constants";
 import type { Store, User } from "../store/types";
 import { normalizeStore } from "../store/migration";
-import { mergeStores } from "../store/merge";
+import { previewLedgerImport } from "../store/importLedger";
 import { filterActive, normalizeEmail, withCreatedTimestamps, withUpdatedTimestamp } from "../store/utils";
 import type { AuthUser } from "../../repositories/authRepository";
 
@@ -16,6 +16,10 @@ export function scopeStoreToAuthenticatedUser(value: Store | null | undefined, a
   return {
     ...store,
     users: [user],
+    syncState: store.syncState && {
+      ...store.syncState,
+      pendingChanges: store.syncState.pendingChanges.filter((change) => change.userId === user.id),
+    },
     vehicles: store.vehicles.filter((entity) => entity.userId === user.id),
     fuelRecords: store.fuelRecords.filter((entity) => entity.userId === user.id),
     washRecords: store.washRecords.filter((entity) => entity.userId === user.id),
@@ -32,7 +36,7 @@ export function mergeAuthenticatedStoreSources(
 ) {
   const primaryStore = scopeStoreToAuthenticatedUser(primaryValue, authUser);
   const legacyStore = legacyValue ? normalizeStore(legacyValue) : null;
-  const hasMatchingLegacyUser = legacyStore?.users.some(
+  const hasMatchingLegacyUser = legacyStore && filterActive(legacyStore.users).some(
     (user) => normalizeEmail(user.email) === normalizeEmail(authUser.email),
   );
 
@@ -40,11 +44,8 @@ export function mergeAuthenticatedStoreSources(
     return { store: primaryStore, importedLegacy: false };
   }
 
-  const scopedLegacyStore = scopeStoreToAuthenticatedUser(legacyStore, authUser);
-  return {
-    store: scopeStoreToAuthenticatedUser(mergeStores(primaryStore, scopedLegacyStore), authUser),
-    importedLegacy: true,
-  };
+  const { store, counts } = previewLedgerImport(primaryStore, scopeStoreToAuthenticatedUser(legacyStore, authUser));
+  return { store, importedLegacy: counts.added + counts.updated + counts.deleted > 0 };
 }
 
 function synchronizeLocalUser(localUser: User | undefined, authUser: AuthUser): User {

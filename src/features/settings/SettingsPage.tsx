@@ -1,7 +1,8 @@
 import { Cloud, Database, Download, HardDrive, Laptop, Monitor, Moon, Palette, RefreshCw, Smartphone, Sun, Upload, UserRound } from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
-import { countStoreItems, createStoreBackup, mergeStores, parseStoreBackup, today, type StoreCounts } from "../../shared/carData";
-import { loadCloudSyncConfig, saveCloudSyncConfig, syncStoreWithCloud, validateCloudSyncConfig, type CloudSyncConfig } from "../../shared/cloudSync";
+import { countStoreItems, createStoreBackup, parseStoreBackup, today, type StoreCounts } from "../../shared/carData";
+import { previewLedgerImport } from "../../domain/store/importLedger";
+import { loadCloudSyncConfig, previousCloudConfig, saveCloudSyncConfig, syncStoreWithCloud, validateCloudSyncConfig, type CloudSyncConfig } from "../../shared/cloudSync";
 import { createServerBackup, fetchSystemInfo, type SystemInfo } from "../../repositories/systemRepository";
 import { describePersistence } from "../../app/Shell";
 import { useWorkspace } from "../../app/workspace";
@@ -138,9 +139,14 @@ function DataSection() {
     if (!file) return;
     try {
       const incoming = parseStoreBackup(await file.text());
-      const incomingCounts = countStoreItems(incoming);
-      if (!window.confirm(`备份包含 ${formatCounts(incomingCounts)}。\n\n导入会按记录合并（同一条记录保留较新的版本），不会删除现有数据。继续？`)) return;
-      const next = session.replaceStore(mergeStores(session.storeRef.current, incoming));
+      const preview = previewLedgerImport(session.storeRef.current, incoming);
+      const { added, updated, deleted, skipped, excluded } = preview.counts;
+      if (!added && !updated && !deleted) {
+        toast("没有需要合并的新记录");
+        return;
+      }
+      if (!window.confirm(`导入当前账户的车辆、耗材和记录？\n新增 ${added} · 更新或恢复 ${updated} · 移入回收站 ${deleted}\n跳过旧版或重复项 ${skipped} · 排除其他账户 ${excluded}`)) return;
+      const next = session.replaceStore(preview.store);
       toast(`导入完成，现在共有 ${formatCounts(countStoreItems(next))}`);
     } catch (error) {
       toast({ message: error instanceof Error ? error.message : "导入失败", tone: "error" });
@@ -155,7 +161,7 @@ function DataSection() {
           <div><dt>内容</dt><dd>{formatCounts(counts)}</dd></div>
           {system && (
             <>
-              <div><dt>数据库</dt><dd className="mono">{system.databasePath}</dd></div>
+              {system.databasePath && <div><dt>数据库</dt><dd className="mono">{system.databasePath}</dd></div>}
               <div><dt>运行方式</dt><dd>{system.runtime === "native" ? "macOS 后台服务（登录自动启动）" : system.runtime === "docker" ? "Docker" : "开发模式"} · v{system.version}</dd></div>
             </>
           )}
@@ -167,8 +173,8 @@ function DataSection() {
         </div>
       </SettingsCard>
 
-      <SettingsCard
-        description={system?.backupDirectory ? <>服务每天自动为数据库拍一次快照，保留最近 30 份。位置：<span className="mono">{system.backupDirectory}</span></> : "当前运行方式未启用自动快照，请定期导出 JSON。"}
+      {session.authUser?.role === "admin" && <SettingsCard
+        description={system?.backupDirectory ? <>每 24 小时检查并创建快照，自动和手动快照共保留最近 30 份。位置：<span className="mono">{system.backupDirectory}</span></> : system ? "当前运行方式未启用自动快照，请定期导出 JSON。" : "暂未获取备份信息。"}
         icon={<Database size={17} />}
         title="自动备份"
       >
@@ -191,9 +197,9 @@ function DataSection() {
             </button>
           </div>
         )}
-      </SettingsCard>
+      </SettingsCard>}
 
-      <SettingsCard description="JSON 备份可以在任何设备上导入。导入是合并，不会覆盖或删除现有记录。" icon={<Download size={17} />} title="导入 / 导出">
+      <SettingsCard description="仅合并当前账户的记录。相同 ID 以较新版本为准，包括删除和恢复；时间相同时保留本地版本。" icon={<Download size={17} />} title="导入 / 导出">
         <div className="button-row">
           <button className="button button-primary" type="button" onClick={exportJson}>
             <Download size={16} /> 导出 JSON
@@ -212,7 +218,15 @@ function DevicesSection() {
   const { session, store } = useWorkspace();
   const toast = useToast();
   const [system, setSystem] = useState<SystemInfo | null>(null);
-  const [config, setConfig] = useState<CloudSyncConfig>(() => loadCloudSyncConfig());
+  const accountId = session.authUser!.id;
+  const [config, setConfig] = useState<CloudSyncConfig>(() => loadCloudSyncConfig(accountId));
+  useEffect(() => {
+    let active = true;
+    void previousCloudConfig(store.syncState?.cloudUserId).then((legacy) => {
+      if (active && legacy) setConfig((current) => current.syncKey ? current : legacy);
+    });
+    return () => { active = false; };
+  }, [store.syncState?.cloudUserId]);
   const [syncing, setSyncing] = useState(false);
 
   useEffect(() => {
@@ -229,9 +243,9 @@ function DevicesSection() {
       toast({ message: error, tone: "error" });
       return;
     }
-    saveCloudSyncConfig(config);
     setSyncing(true);
     try {
+      saveCloudSyncConfig(config, accountId);
       const result = await syncStoreWithCloud(store, config);
       const next = session.replaceStore(result.mergedStore);
       toast(`${result.remoteFound ? "已与云端合并" : "已创建云端同步文档"}：${formatCounts(countStoreItems(next))}`);
@@ -268,13 +282,13 @@ function DevicesSection() {
             ))}
           </ul>
         ) : (
-          <p className="card-description">{system ? "未检测到局域网地址。" : "正在检测…"}</p>
+          <p className="card-description">{system ? "当前仅本机访问，或没有可用的局域网地址。" : "暂未获取服务信息。"}</p>
         )}
-        <p className="card-hint">安全提示：局域网内的设备都能看到登录页，请使用强密码。只想本机访问可在 .env 中设置 CAR_UTILS_HOST=127.0.0.1 后执行 npm run car -- restart。</p>
+        <p className="card-hint">在可信局域网内可设置 CAR_UTILS_HOST=0.0.0.0 后重启。HTTP 不加密，请勿直接暴露到公网。</p>
       </SettingsCard>
 
       <SettingsCard
-        description="出门在外时，可通过腾讯云 CloudBase 同步一份端到端加密的副本。电脑和手机填写相同的环境 ID、集合名和同步密钥即可。同步是先拉取再合并，不会简单覆盖。"
+        description="手动同步加密副本，仍需连接账本服务。新配置仅保存环境、地域和集合名，不保存同步密钥或 Access Key。"
         icon={<Cloud size={17} />}
         title="CloudBase 云同步"
       >
@@ -312,8 +326,12 @@ function DevicesSection() {
               className="button button-ghost"
               type="button"
               onClick={() => {
-                saveCloudSyncConfig(config);
-                toast("配置已保存");
+                try {
+                  saveCloudSyncConfig(config, accountId);
+                  toast("环境配置已保存，不含密钥");
+                } catch {
+                  toast({ message: "浏览器无法保存配置", tone: "error" });
+                }
               }}
             >
               仅保存配置

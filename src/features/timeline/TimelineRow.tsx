@@ -7,8 +7,7 @@ export function TimelineRow({ entry, unit = "L" }: { entry: TimelineEntry; unit?
   const { openEditor, restore } = useWorkspace();
   const icon =
     entry.kind === "fuel" ? unit === "kWh" ? <Zap size={18} /> : <Fuel size={18} /> : entry.kind === "wash" ? <Droplets size={18} /> : <Receipt size={18} />;
-  const title = unit === "kWh" && entry.kind === "fuel" ? entry.title.replace("加油", "充电") : entry.title;
-  const subtitle = unit === "kWh" && entry.kind === "fuel" ? entry.subtitle.replaceAll(" L", " kWh").replaceAll("/L", "/kWh") : entry.subtitle;
+  const { title, subtitle } = entry;
 
   const content = (
     <>
@@ -20,7 +19,7 @@ export function TimelineRow({ entry, unit = "L" }: { entry: TimelineEntry; unit?
         <small>{subtitle}</small>
       </span>
       <span className="timeline-meta">
-        <strong>{money(entry.amount, entry.amount < 100)}</strong>
+        <strong>{money(entry.amount, true)}</strong>
         <small>
           {dateLabel(entry.date)}
           {entry.odometer ? ` · ${km(entry.odometer)}` : ""}

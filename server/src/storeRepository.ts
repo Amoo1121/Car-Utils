@@ -41,55 +41,30 @@ export class SQLiteStoreRepository {
 
   saveStore(userId: string, value: unknown, options: { expectedVersion?: number | null } = {}): StoreRecord {
     const store = assertStorePayload(value);
-    const existingRecord = this.getStore(userId);
-    if (options.expectedVersion === null && existingRecord) {
-      throw new StoreVersionConflictError(existingRecord);
-    }
-    if (
-      typeof options.expectedVersion === "number" &&
-      (!existingRecord || existingRecord.version !== options.expectedVersion)
-    ) {
-      throw new StoreVersionConflictError(existingRecord);
-    }
-
     const schemaVersion = typeof store.schemaVersion === "number" ? store.schemaVersion : null;
     const updatedAt = Date.now();
-    const version = existingRecord ? existingRecord.version + 1 : 1;
     const payload = JSON.stringify(store);
-
-    this.database
-      .prepare(
-        `
+    // Check and advance the revision in the same SQLite statement, even across processes.
+    const row = (options.expectedVersion == null
+      ? this.database.prepare(`
           INSERT INTO user_stores (user_id, schema_version, payload, updated_at, version)
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(user_id) DO UPDATE SET
-            schema_version = excluded.schema_version,
-            payload = excluded.payload,
-            updated_at = excluded.updated_at,
-            version = excluded.version
-        `,
-      )
-      .run(userId, schemaVersion, payload, updatedAt, version);
-
-    return {
-      store,
-      updatedAt,
-      version,
-    };
+          VALUES (?, ?, ?, ?, 1) ON CONFLICT(user_id) DO NOTHING RETURNING version
+        `).get(userId, schemaVersion, payload, updatedAt)
+      : this.database.prepare(`
+          UPDATE user_stores SET schema_version = ?, payload = ?, updated_at = ?, version = version + 1
+          WHERE user_id = ? AND version = ? RETURNING version
+        `).get(schemaVersion, payload, updatedAt, userId, options.expectedVersion)) as { version: number } | undefined;
+    if (!row) throw new StoreVersionConflictError(this.getStore(userId));
+    return { store, updatedAt, version: row.version };
   }
 
-  claimLegacyStore(userId: string, email: string): StoreRecord | null {
-    const existingRecord = this.getStore(userId);
-    if (existingRecord) return existingRecord;
-
+  getLegacyStore(email: string): StorePayload | null {
     const row = this.database
       .prepare("SELECT payload FROM app_store WHERE id = ?")
       .get(LEGACY_STORE_ID) as Pick<StoreRow, "payload"> | undefined;
     if (!row) return null;
 
-    const scopedStore = scopeLegacyStoreToEmail(assertStorePayload(JSON.parse(row.payload)), email);
-    if (!scopedStore) return null;
-    return this.saveStore(userId, scopedStore, { expectedVersion: null });
+    return scopeLegacyStoreToEmail(assertStorePayload(JSON.parse(row.payload)), email);
   }
 }
 
@@ -105,13 +80,15 @@ function scopeLegacyStoreToEmail(store: StorePayload, email: string): StorePaylo
   const users = Array.isArray(store.users) ? store.users : [];
   const localUser = users.find(
     (candidate) =>
-      isRecord(candidate) && typeof candidate.email === "string" && normalizeEmail(candidate.email) === normalizeEmail(email),
+      isRecord(candidate) && !candidate.deletedAt && typeof candidate.email === "string" && normalizeEmail(candidate.email) === normalizeEmail(email),
   );
   if (!isRecord(localUser) || typeof localUser.id !== "string") return null;
 
   const userId = localUser.id;
   return {
-    ...store,
+    schemaVersion: store.schemaVersion,
+    deviceId: store.deviceId,
+    syncState: users.length === 1 ? store.syncState : undefined,
     users: [localUser],
     vehicles: filterOwnedEntities(store.vehicles, userId),
     fuelRecords: filterOwnedEntities(store.fuelRecords, userId),

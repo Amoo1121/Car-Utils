@@ -23,6 +23,7 @@ export async function lookupWashProductMetadata(
     `${normalizedBaseUrl}/api/product-lookup?query=${encodeURIComponent(normalizedQuery)}`,
     {
       method: "GET",
+      credentials: "include",
       headers: { Accept: "application/json" },
     },
   );

@@ -11,7 +11,7 @@
 
 ## 安装与启动（macOS）
 
-需要 Node.js 22+。
+需要 Node.js 22.13 或更高版本，验证环境为 22.22.0。已安装时直接打开「Car Utils」，不用重新安装。
 
 ```bash
 npm run setup
@@ -23,33 +23,44 @@ npm run setup
 - 服务登录 macOS 时自动启动、崩溃自动恢复，不需要 Docker、Terminal 或 IDE。
 - 数据库：`~/Library/Application Support/Car Utils/car-utils.sqlite`，每天自动备份到同目录的 `backups/`。
 
-从旧的 Docker 版升级时，安装脚本会自动停止旧容器并**复制**其 SQLite 数据（Docker 数据卷保持不动），账户、密码和所有记录都会保留。访问地址仍是 `http://localhost:4173/`，浏览器内的备份也继续有效。
+默认访问 [localhost:4173](http://localhost:4173/)，只监听本机。先在 Mac 上注册，第一个账户为管理员。移动项目目录或切换 Node 安装路径后要重新安装启动器。
+
+从旧 Docker 版升级前先启动 Docker Desktop。安装脚本会停止原项目容器；只有本机还没有数据库且检测到原数据卷时，才会复制并校验旧库。Docker 不可用时可能新建空库，旧卷不会被删除。遇到空账本先核对数据路径和登录邮箱，**不要强制迁移或清空浏览器数据**。
 
 常用命令：
 
 ```bash
 npm run app:status        # 运行状态与数据位置
-npm run app:restart       # 更新代码后重新构建并重启
 npm run car -- backup     # 立即备份
+npm run app:restart       # 重新构建前后端并重启，之后刷新已打开的页面
+npm run car -- logs       # 查看后端日志
 npm run car -- stop       # 停止服务
+npm run car -- start      # 启动已安装的服务
 npm run car -- uninstall  # 移除服务与 App 图标（保留数据）
 ```
 
-更多细节（手机访问、从备份恢复、可选 Docker 部署）见 [docs/background-operation.md](docs/background-operation.md)。
+更新依赖时先备份，分别运行 `npm ci`、`npm --prefix server ci` 后再 `npm run app:restart`。修改 `.env` 中的运行端口或监听地址后运行 `npm run car -- restart`。
+
+详见 [后台运行和恢复](docs/background-operation.md)、[持久化与排障](docs/local-persistence.md)、[本次改造与验证](docs/architecture-review.md)。
 
 ## 开发
 
 ```bash
-npm install && npm --prefix server install
-npm run dev        # http://localhost:5173/，/api 代理到本机常驻服务（4173）
-npm test           # 前端 vitest + 后端 node:test
+npm ci
+npm --prefix server ci
+npm run dev        # 默认 5173，以终端打印出的 URL 为准
+npm test           # 前端 Vitest、后端与快照 node:test
 npm run typecheck
+npm run build
+npm --prefix server run build
 ```
 
-开发服务器和已安装的 App 读写同一个数据库。如果需要独立的后端，设置 `CAR_UTILS_API_PORT` 指向另一个进程，例如：
+**Vite 不会启动后端**。默认代理 `/api` 到常驻服务端口 `CAR_UTILS_APP_PORT`（4173），会读写真实数据库。旧 `.env` 的 `CAR_UTILS_API_PORT=3001` 会覆盖它，不跑独立后端时请注释。开发端口由 `CAR_UTILS_WEB_PORT` 设置。生产应用直接读取项目的 `dist`，不希望影响它时，构建请指定其他输出目录。
+
+隔离开发：先构建后端，在两个终端分别执行以下命令。使用独立浏览器配置文件，避免同主机不同端口共享会话 Cookie。
 
 ```bash
-PORT=3101 CAR_UTILS_DB_PATH=/tmp/dev.sqlite node server/dist/index.js
+PORT=3101 CAR_UTILS_DB_PATH="$PWD/server/data/dev.sqlite" node server/dist/index.js
 CAR_UTILS_API_PORT=3101 npm run dev
 ```
 
@@ -70,9 +81,9 @@ scripts/        car-utils.mjs：安装 launchd 服务、生成 .app、迁移旧�
 ## 数据与同步
 
 - 每个账户拥有独立的 Store；密码使用 scrypt 加盐哈希，会话为 HttpOnly Cookie。
-- 浏览器 `localStorage` 保留即时备份；服务暂时不可用时页面降级使用备份，恢复后自动合并。窗口重新获得焦点时会自动拉取其他设备的修改。
-- 「设置 → 数据与备份」可导出 / 导入 JSON（按记录合并，不覆盖）、手动创建数据库快照；「记录」页可按筛选导出 CSV。
-- 「设置 → 多设备」显示局域网地址，并保留 CloudBase 加密云同步，见 [docs/sync-strategy.md](docs/sync-strategy.md) 与 [docs/iphone-cloudbase-guide.md](docs/iphone-cloudbase-guide.md)。
+- 「本机已保存」表示账本服务已确认，**不表示已同步云端**。已登录页面遇到断连会尝试写浏览器备份，恢复后合并；数据库和浏览器都失败时，先导出 JSON，勿关闭窗口。冷启动仍需后端验证会话。
+- 「设置 → 数据与备份」可预览、合并当前账户的 JSON；管理员还可创建全库快照。「记录」可按类型、关键词和日期筛选并导出 CSV。
+- 手机访问需显式启用可信局域网，CloudBase 是可选的手动加密同步，不能代替登录后端。见 [同步规则](docs/sync-strategy.md) 和 [iPhone 指南](docs/iphone-cloudbase-guide.md)。
 
 联网查找耗材资料时只发送你输入的品牌和名称，不发送车辆、账户或记录数据；候选资料需要你确认后才会写入。
 

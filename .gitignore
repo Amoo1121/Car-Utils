@@ -2,8 +2,10 @@ node_modules/
 dist/
 server/node_modules/
 server/dist/
-server/data/*.sqlite
-server/data/*.sqlite-*
+*.sqlite
+*.sqlite-*
+*.sqlite.backup
+.idea/
 .playwright-cli/
 *.tsbuildinfo
 .DS_Store

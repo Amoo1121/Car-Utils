@@ -1,6 +1,6 @@
 import { Droplets, PackagePlus, Plus, X } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
-import { calculateWashProductInventory } from "../../domain/analytics/washAnalytics";
+import { calculateWashProductInventory, indexWashUsage } from "../../domain/analytics/washAnalytics";
 import { getWashProductPreset } from "../../domain/wash/washProductCatalog";
 import { productCategoryOptions, shopServiceOptions, washStepOptions, washTypeOptions } from "../../domain/wash/washOptions";
 import { addWashProductToStore, buildWashProductFromUsageDraft } from "../../domain/wash/washProductService";
@@ -8,6 +8,8 @@ import {
   addWashRecordToStore,
   buildWashRecord,
   changeWashDraftType,
+  changeWashUsage,
+  validateWashDraft,
   createEmptyWashDraft,
   createEmptyWashProductUsageDraft,
   createWashDraft,
@@ -19,7 +21,14 @@ import {
   type WashProductUsageDraft,
   type WashRecordDraft,
 } from "../../domain/wash/washService";
-import { addDays, filterActive, type WashProduct, type WashProductUsage, type WashRecord, type WashType } from "../../shared/carData";
+import {
+  addDays,
+  filterActive,
+  type WashProduct,
+  type WashProductUsage,
+  type WashRecord,
+  type WashType,
+} from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
 import { ChipGroup, Field, NumberField, SelectField, StarRating, TextField } from "../../ui/fields";
 import { money, moneySmart, num } from "../../ui/format";
@@ -39,20 +48,28 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
     return createEmptyWashDraft(preferred);
   });
   const [draft, setDraft] = useState(initial);
+  const [error, setError] = useState("");
+  const [pickerQuery, setPickerQuery] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
   const isDiy = draft.washType === "diy";
   const total = resolveWashCost(draft);
   const products = useMemo(() => filterActive(washProducts), [washProducts]);
-  const userWashRecords = useMemo(() => store.washRecords.filter((record) => record.userId === user.id), [store.washRecords, user.id]);
+  const userWashRecords = useMemo(
+    () => filterActive(store.washRecords).filter((record) => record.userId === user.id && record.id !== existing?.id),
+    [store.washRecords, user.id, existing?.id],
+  );
 
-  // Products used most in recent washes come first in the picker.
-  const usage = useMemo(() => {
-    const counts = new Map<string, number>();
-    userWashRecords.forEach((record) => record.products?.forEach((item) => item.productId && counts.set(item.productId, (counts.get(item.productId) ?? 0) + 1)));
-    return counts;
-  }, [userWashRecords]);
-  const pickerProducts = [...products].sort((a, b) => (usage.get(b.id) ?? 0) - (usage.get(a.id) ?? 0) || a.name.localeCompare(b.name, "zh-CN"));
+  const usage = useMemo(() => indexWashUsage(userWashRecords), [userWashRecords]);
+  const pickerProducts = useMemo(
+    () =>
+      products
+        .filter((product) =>
+          [product.brand, product.name, product.category].join(" ").toLowerCase().includes(pickerQuery.trim().toLowerCase()),
+        )
+        .sort((a, b) => (usage.get(b.id)?.count ?? 0) - (usage.get(a.id)?.count ?? 0)),
+    [products, usage, pickerQuery],
+  );
 
   if (!vehicle) return null;
 
@@ -63,8 +80,9 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
   function updateProduct(rowId: string, changes: Partial<WashProductUsageDraft>) {
     setDraft((current) => ({
       ...current,
+      cost: "",
       materialCost: "",
-      products: current.products.map((item) => (item.id === rowId ? { ...item, ...changes } : item)),
+      products: current.products.map((item) => (item.id === rowId ? changeWashUsage(item, changes) : item)),
     }));
   }
 
@@ -89,62 +107,92 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
       usedUnit: lastUsage?.usedUnit ?? getSuggestedWashUsageUnit(capacityUnit),
       dilutionRatio: lastUsage?.dilutionRatio ?? getWashProductPreset(product.presetId)?.defaultDilutionRatio ?? "",
     };
-    setDraft((current) => ({ ...current, materialCost: "", products: [...current.products, row] }));
+    setDraft((current) => ({ ...current, cost: "", materialCost: "", products: [row, ...current.products] }));
   }
 
   function addManualProduct() {
-    setDraft((current) => ({ ...current, materialCost: "", products: [...current.products, createEmptyWashProductUsageDraft()] }));
+    setDraft((current) => ({
+      ...current,
+      cost: "",
+      materialCost: "",
+      products: [createEmptyWashProductUsageDraft(), ...current.products],
+    }));
     setPickerOpen(false);
   }
 
   function toggleItem(item: string) {
-    const items = draft.items.split(",").map((value) => value.trim()).filter(Boolean);
+    const items = draft.items
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
     const next = items.includes(item) ? items.filter((value) => value !== item) : [...items, item];
     update({ items: next.join(", ") });
   }
 
-  function save(keepOpen: boolean) {
+  function save() {
     if (!vehicle) return;
+    const validation = validateWashDraft(draft);
+    setError(validation);
+    if (validation) return;
     // Ad-hoc products marked "加入仓库" are created first so the usage links to them.
-    const ok = mutate((current, currentUser) => {
-      let next = current;
-      const nextDraft = { ...draft, products: draft.products.map((item) => ({ ...item })) };
-      for (const row of nextDraft.products) {
-        if (row.productId || !row.name.trim() || !(row as SaveableRow).saveToWarehouse) continue;
-        const input = buildWashProductFromUsageDraft(row, draft.date);
-        const result = input ? addWashProductToStore(next, currentUser, input) : null;
-        if (result) {
-          next = result.store;
-          row.productId = result.product.id;
+    const ok = mutate(
+      (current, currentUser) => {
+        let next = current;
+        const nextDraft = { ...draft, products: draft.products.map((item) => ({ ...item })) };
+        for (const row of isDiy ? nextDraft.products : []) {
+          if (row.productId || !row.name.trim() || !(row as SaveableRow).saveToWarehouse) continue;
+          const input = buildWashProductFromUsageDraft(row, draft.date);
+          const result = input ? addWashProductToStore(next, currentUser, input) : null;
+          if (result) {
+            next = result.store;
+            row.productId = result.product.id;
+          }
         }
-      }
-      const input = buildWashRecord(vehicle.id, nextDraft);
-      return existing
-        ? updateWashRecordInStore(next, currentUser, existing.id, { ...stripEntity(existing), ...input })
-        : addWashRecordToStore(next, currentUser, input);
-    }, existing ? "洗车记录已更新" : total > 0 ? `已记录洗车 ${moneySmart(total)}` : "已记录洗车");
+        const input = buildWashRecord(vehicle.id, nextDraft);
+        return existing
+          ? updateWashRecordInStore(next, currentUser, existing.id, { ...stripEntity(existing), ...input })
+          : addWashRecordToStore(next, currentUser, input);
+      },
+      existing ? "洗车记录已更新" : total > 0 ? `已记录洗车 ${moneySmart(total)}` : "已记录洗车",
+    );
     if (!ok) return;
-    if (keepOpen) setDraft(createEmptyWashDraft(draft.washType));
-    else onClose();
+    onClose();
   }
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    save(false);
+    save();
   }
 
-  const selectedItems = draft.items.split(",").map((value) => value.trim()).filter(Boolean);
+  const selectedItems = draft.items
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
 
   return (
     <Sheet
       dirty={dirty}
       footer={
-        <EditorFooter
-          formId={formId}
-          isEdit={Boolean(existing)}
-          saveLabel={existing ? undefined : total > 0 ? `保存 · ${moneySmart(total)}` : "保存"}
-          onDelete={existing ? () => { remove("wash", existing.id, `${existing.date} 洗车`); onClose(); } : undefined}
-        />
+        <>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+          <EditorFooter
+            formId={formId}
+            isEdit={Boolean(existing)}
+            saveLabel={existing ? undefined : total > 0 ? `保存 · ${moneySmart(total)}` : "保存"}
+            onDelete={
+              existing
+                ? () => {
+                    remove("wash", existing.id, `${existing.date} 洗车`);
+                    onClose();
+                  }
+                : undefined
+            }
+          />
+        </>
       }
       icon={<Droplets size={20} />}
       open
@@ -172,16 +220,27 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
               label="场地 / 水电"
               prefix="¥"
               value={draft.waterElectricityCost}
-              onChange={(value) => update({ waterElectricityCost: value })}
+              onChange={(value) => update({ waterElectricityCost: value, cost: "" })}
             />
           ) : (
-            <NumberField data-autofocus label="实付金额" prefix="¥" value={draft.cost} onChange={(value) => update({ cost: value })} />
+            <NumberField
+              data-autofocus
+              label="实付金额"
+              prefix="¥"
+              value={draft.cost}
+              onChange={(value) => update({ cost: value })}
+            />
           )}
         </div>
 
         {!isDiy && (
           <>
-            <TextField label="店铺" placeholder="例如 某某汽车美容" value={draft.shopName} onChange={(value) => update({ shopName: value })} />
+            <TextField
+              label="店铺"
+              placeholder="例如 某某汽车美容"
+              value={draft.shopName}
+              onChange={(value) => update({ shopName: value })}
+            />
             <Field label="服务项目">
               <ChipGroup
                 label="服务项目"
@@ -208,39 +267,57 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
             </header>
 
             {pickerOpen && (
-              <div className="product-picker">
-                {pickerProducts.map((product) => {
-                  const added = draft.products.some((row) => row.productId === product.id);
-                  const stock = calculateWashProductInventory(product, userWashRecords);
-                  const image = getWashProductPreset(product.presetId)?.imageUrl ?? product.imageUrl;
-                  return (
-                    <button
-                      aria-pressed={added}
-                      className={added ? "product-tile added" : "product-tile"}
-                      disabled={added}
-                      key={product.id}
-                      type="button"
-                      onClick={() => addWarehouseProduct(product)}
-                    >
-                      {image ? <WashProductPresetImage alt="" src={image} /> : <span className="product-tile-placeholder"><Droplets size={18} /></span>}
-                      <span className="product-tile-copy">
-                        <strong>{product.name}</strong>
-                        <small>
-                          {product.category}
-                          {stock.hasCapacity ? ` · 余 ${num(stock.remaining, 1)}${stock.unit}` : ""}
-                        </small>
-                      </span>
-                    </button>
-                  );
-                })}
-                <button className="product-tile manual" type="button" onClick={addManualProduct}>
-                  <span className="product-tile-placeholder"><PackagePlus size={18} /></span>
-                  <span className="product-tile-copy">
-                    <strong>仓库里没有</strong>
-                    <small>手动填写</small>
-                  </span>
-                </button>
-              </div>
+              <>
+                <input
+                  type="search"
+                  className="supply-search"
+                  aria-label="搜索仓库耗材"
+                  placeholder="搜索品牌、名称或类型"
+                  value={pickerQuery}
+                  onChange={(event) => setPickerQuery(event.target.value)}
+                />
+                <div className="product-picker">
+                  {pickerProducts.map((product) => {
+                    const added = draft.products.some((row) => row.productId === product.id);
+                    const stock = calculateWashProductInventory(product, usage);
+                    const image = getWashProductPreset(product.presetId)?.imageUrl ?? product.imageUrl;
+                    return (
+                      <button
+                        aria-pressed={added}
+                        className={added ? "product-tile added" : "product-tile"}
+                        disabled={added}
+                        key={product.id}
+                        type="button"
+                        onClick={() => addWarehouseProduct(product)}
+                      >
+                        {image ? (
+                          <WashProductPresetImage alt="" src={image} />
+                        ) : (
+                          <span className="product-tile-placeholder">
+                            <Droplets size={18} />
+                          </span>
+                        )}
+                        <span className="product-tile-copy">
+                          <strong>{product.name}</strong>
+                          <small>
+                            {product.category}
+                            {stock.hasCapacity ? ` · 余 ${num(stock.remaining, 1)}${stock.unit}` : ""}
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <button className="product-tile manual" type="button" onClick={addManualProduct}>
+                    <span className="product-tile-placeholder">
+                      <PackagePlus size={18} />
+                    </span>
+                    <span className="product-tile-copy">
+                      <strong>仓库里没有</strong>
+                      <small>手动填写</small>
+                    </span>
+                  </button>
+                </div>
+              </>
             )}
 
             {draft.products.length > 0 && (
@@ -251,7 +328,14 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
                     product={products.find((item) => item.id === row.productId)}
                     row={row}
                     onChange={(changes) => updateProduct(row.id, changes)}
-                    onRemove={() => setDraft((current) => ({ ...current, materialCost: "", products: current.products.filter((item) => item.id !== row.id) }))}
+                    onRemove={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        cost: "",
+                        materialCost: "",
+                        products: current.products.filter((item) => item.id !== row.id),
+                      }))
+                    }
                   />
                 ))}
               </ul>
@@ -265,7 +349,10 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
         </div>
 
         <Field label="效果">
-          <StarRating value={Number(draft.effectRating || 0)} onChange={(value) => update({ effectRating: value ? String(value) : "" })} />
+          <StarRating
+            value={Number(draft.effectRating || 0)}
+            onChange={(value) => update({ effectRating: value ? String(value) : "" })}
+          />
         </Field>
 
         <Field hint={draft.nextSuggestedDate ? `将在首页提醒` : "设置后首页会提醒你"} label="下次洗车">
@@ -283,14 +370,25 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
                 </button>
               );
             })}
-            <input aria-label="自定义下次洗车日期" className="quick-date-input" type="date" value={draft.nextSuggestedDate} onChange={(event) => update({ nextSuggestedDate: event.target.value })} />
+            <input
+              aria-label="自定义下次洗车日期"
+              className="quick-date-input"
+              type="date"
+              value={draft.nextSuggestedDate}
+              onChange={(event) => update({ nextSuggestedDate: event.target.value })}
+            />
           </div>
         </Field>
 
         <details className="editor-more">
           <summary>更多信息（里程、用时、地点、备注）</summary>
           <div className="editor-row">
-            <NumberField label="里程" suffix="km" value={draft.odometer === "0" ? "" : draft.odometer} onChange={(value) => update({ odometer: value })} />
+            <NumberField
+              label="里程"
+              suffix="km"
+              value={draft.odometer === "0" ? "" : draft.odometer}
+              onChange={(value) => update({ odometer: value })}
+            />
             <NumberField label="用时" suffix="分钟" value={draft.minutes} onChange={(value) => update({ minutes: value })} />
           </div>
           {isDiy ? (
@@ -298,7 +396,10 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
               <ChipGroup
                 label="步骤"
                 multiple
-                options={[...new Set([...washStepOptions.filter((step) => step !== "其他"), ...selectedItems])].map((item) => ({ value: item, label: item }))}
+                options={[...new Set([...washStepOptions.filter((step) => step !== "其他"), ...selectedItems])].map((item) => ({
+                  value: item,
+                  label: item,
+                }))}
                 value={selectedItems}
                 onChange={toggleItem}
               />
@@ -306,7 +407,12 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
           ) : (
             <TextField label="地点" value={draft.location} onChange={(value) => update({ location: value })} />
           )}
-          <TextField label="备注" placeholder="天气、施工感受…" value={draft.notes} onChange={(value) => update({ notes: value })} />
+          <TextField
+            label="备注"
+            placeholder="天气、施工感受…"
+            value={draft.notes}
+            onChange={(value) => update({ notes: value })}
+          />
         </details>
       </form>
     </Sheet>
@@ -338,7 +444,12 @@ function UsageRow({
           </div>
         ) : (
           <div className="editor-row usage-manual">
-            <TextField label="名称" placeholder="例如 PA 预洗液" value={row.name} onChange={(value) => onChange({ name: value })} />
+            <TextField
+              label="名称"
+              placeholder="例如 PA 预洗液"
+              value={row.name}
+              onChange={(value) => onChange({ name: value })}
+            />
             <SelectField
               label="类型"
               options={productCategoryOptions.map((item) => ({ value: item, label: item }))}
@@ -352,8 +463,18 @@ function UsageRow({
         </button>
       </div>
       <div className="usage-row-fields">
-        <SelectField label="步骤" options={washStepOptions.map((item) => ({ value: item, label: item }))} value={row.step} onChange={(value) => onChange({ step: value })} />
-        <NumberField label="用量" placeholder="可选" value={row.usedAmount} onChange={(value) => onChange({ usedAmount: value })} />
+        <SelectField
+          label="步骤"
+          options={washStepOptions.map((item) => ({ value: item, label: item }))}
+          value={row.step}
+          onChange={(value) => onChange({ step: value })}
+        />
+        <NumberField
+          label="用量"
+          placeholder="可选"
+          value={row.usedAmount}
+          onChange={(value) => onChange({ usedAmount: value })}
+        />
         <SelectField
           label="单位"
           options={(["ml", "L", "g", "pcs"] as const).map((item) => ({ value: item, label: item }))}
@@ -363,27 +484,37 @@ function UsageRow({
       </div>
       {!linked && (
         <div className="usage-row-fields">
-          <NumberField label="购买价" prefix="¥" value={row.purchasePrice} onChange={(value) => onChange({ purchasePrice: value })} />
+          <NumberField
+            label="购买价"
+            prefix="¥"
+            value={row.purchasePrice}
+            onChange={(value) => onChange({ purchasePrice: value })}
+          />
           <NumberField label="容量" value={row.capacity} onChange={(value) => onChange({ capacity: value })} />
           <SelectField
             label="容量单位"
             options={(["ml", "L", "g", "kg", "pcs"] as const).map((item) => ({ value: item, label: item }))}
             value={row.capacityUnit ?? "ml"}
-            onChange={(value) => onChange({ capacityUnit: value as WashProductUsage["capacityUnit"], usedUnit: getSuggestedWashUsageUnit(value as WashProductUsage["capacityUnit"]) })}
+            onChange={(value) =>
+              onChange({
+                capacityUnit: value as WashProductUsage["capacityUnit"],
+                usedUnit: getSuggestedWashUsageUnit(value as WashProductUsage["capacityUnit"]),
+              })
+            }
           />
         </div>
       )}
       <div className="usage-row-foot">
         <span>
-          {cost > 0
-            ? `约 ${money(cost, true)}`
-            : row.usedAmount
-              ? "缺少购买价或容量，无法估算成本"
-              : "填写用量后自动估算成本"}
+          {cost > 0 ? `约 ${money(cost, true)}` : row.usedAmount ? "缺少购买价或容量，无法估算成本" : "填写用量后自动估算成本"}
         </span>
         {!linked && row.name.trim() && (
           <label className="inline-check">
-            <input checked={Boolean(row.saveToWarehouse)} type="checkbox" onChange={(event) => onChange({ saveToWarehouse: event.target.checked })} />
+            <input
+              checked={Boolean(row.saveToWarehouse)}
+              type="checkbox"
+              onChange={(event) => onChange({ saveToWarehouse: event.target.checked })}
+            />
             同时加入仓库
           </label>
         )}

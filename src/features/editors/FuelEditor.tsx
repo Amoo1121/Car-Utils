@@ -254,8 +254,8 @@ export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: 
         {suggestedKm != null && (
           <p className="editor-calc" aria-live="polite">
             {estimate
-              ? `按加注前${isEv ? "电量" : "油位"}和近期${isEv ? "能耗" : "油耗"} ${num(estimate.per100km, 1)} ${unit}/100km，估计约 ${km(suggestedKm)}`
-              : `按历史日均里程估计约 ${km(suggestedKm)}`}
+              ? `按加注前${isEv ? "电量" : "油位"}和近期${isEv ? "能耗" : "油耗"} ${num(estimate.per100km, 1)} ${unit}/100km，估计约 ${km(Math.round(suggestedKm))}`
+              : `按历史日均里程估计约 ${km(Math.round(suggestedKm))}`}
             <span> · 仅供核对，不自动写入记录</span>
           </p>
         )}

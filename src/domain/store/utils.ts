@@ -146,7 +146,7 @@ export function matchesFuelQuery(record: FuelRecord, query: string) {
 
 export function getEntityTime(entity: BaseEntity) {
   const time = normalizeOptionalTime(entity.updatedAt ?? entity.createdAt) ?? 0;
-  return Number.isFinite(time) ? time : 0;
+  return Math.max(time, normalizeOptionalTime(entity.deletedAt) ?? 0);
 }
 
 export function normalizeTime(value: unknown, fallback: number) {
@@ -170,9 +170,8 @@ export function normalizeNumber(value: unknown, fallback: number) {
 export function getOrCreateDeviceId() {
   const fallbackId = makeFallbackId("web");
 
-  if (typeof localStorage === "undefined") return fallbackId;
-
   try {
+    if (typeof localStorage === "undefined") return fallbackId;
     const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
     if (existing) return existing;
 

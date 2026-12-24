@@ -42,6 +42,8 @@ export function Shell({
   onOpenPalette: () => void;
 }) {
   const { navigate, openEditor, session, vehicle } = useWorkspace();
+  const persistence = describePersistence(session.persistence);
+  const changed = session.persistence?.status === "session_changed";
 
   return (
     <div className="shell">
@@ -104,7 +106,7 @@ export function Shell({
             <VehicleSwitcher />
           </div>
           <div className="topbar-actions">
-            <button aria-label="搜索与快捷操作" className="search-trigger" type="button" onClick={onOpenPalette}>
+            <button aria-label="搜索与快捷操作" title="搜索与快捷操作" className="search-trigger" type="button" onClick={onOpenPalette}>
               <Search size={16} />
               <span>搜索记录、跳转或执行操作</span>
               <kbd>⌘K</kbd>
@@ -114,6 +116,7 @@ export function Shell({
             </span>
             <button
               aria-label="设置"
+              title="设置"
               className="icon-button topbar-settings"
               type="button"
               onClick={() => navigate("settings")}
@@ -124,6 +127,16 @@ export function Shell({
         </header>
 
         <main className="page" id="main" tabIndex={-1}>
+          {(persistence.tone === "error" || persistence.tone === "warn") && (
+            <div className="save-alert" role="alert">
+              <span>{persistence.detail}</span>
+              <button type="button" className="button button-soft button-sm" disabled={session.refreshing}
+                onClick={() => changed ? session.clear() : void session.refresh()}>
+                {changed ? "重新登录" : "重试"}
+              </button>
+              <button className="link-button" type="button" onClick={() => navigate("settings", "data")}>数据与备份</button>
+            </div>
+          )}
           {children}
         </main>
       </div>
@@ -263,15 +276,23 @@ function VehicleSwitcher() {
 export function describePersistence(snapshot: PersistenceStatusSnapshot | null) {
   if (!snapshot) return { tone: "pending", label: "正在连接", detail: "" };
   switch (snapshot.status) {
+    case "saving":
+      return { tone: "pending", label: "保存中", detail: "正在写入本机数据库" };
+    case "session_changed":
+      return { tone: "error", label: "请重新登录", detail: "登录已过期或账户已切换，未提交的记录保留在原账户备份中。" };
+    case "backup_unavailable":
+      return { tone: "warn", label: "无浏览器备份", detail: "数据库已连接，浏览器备份不可写。请检查存储空间或权限。" };
+    case "save_failed":
+      return { tone: "error", label: "保存失败", detail: "数据库和浏览器备份均未写入。请勿关闭窗口，立即导出 JSON 或重试。" };
     case "backend_connected":
     case "backend_persisted":
-      return { tone: "ok", label: "已同步", detail: `已保存到本机数据库 · ${relativeTime(snapshot.updatedAt)}` };
+      return { tone: "ok", label: "本机已保存", detail: `已保存到本机数据库 · ${relativeTime(snapshot.updatedAt)}` };
     case "backend_empty_importing_legacy":
       return { tone: "pending", label: "正在导入", detail: "正在把浏览器中的旧数据写入数据库" };
     case "backend_unavailable_using_local_backup":
       return { tone: "warn", label: "离线", detail: "暂时连不上 Car Utils 服务，修改会先保存在浏览器，恢复后自动合并" };
     case "save_failed_local_backup_only":
-      return { tone: "error", label: "未同步", detail: "保存到数据库失败，已暂存在浏览器。点击重试" };
+      return { tone: "error", label: "未同步", detail: "保存到数据库失败，已暂存在浏览器。" };
   }
 }
 
@@ -301,7 +322,7 @@ function SyncIndicator({
 
   return (
     <button
-      aria-label={`${content.label}，${content.detail}。点击刷新`}
+      aria-label={[content.label, content.detail.replace(/。$/, ""), "点击刷新"].filter(Boolean).join("，")}
       className={`sync-indicator tone-${content.tone}${compact ? " compact" : ""}`}
       disabled={refreshing}
       title={`${content.detail}\n点击从数据库重新读取`}

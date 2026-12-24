@@ -5,18 +5,18 @@
   --font-display: "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
 
-  --bg: #f4f5f2;
+  --bg: #f5f7f7;
   --bg-elevated: #ffffff;
   --surface: #ffffff;
-  --surface-2: #f0f2ee;
+  --surface-2: #eff3f2;
   --surface-3: #e6e9e3;
-  --border: #e1e5de;
+  --border: #dfe6e4;
   --border-strong: #cdd3c9;
   --text: #121614;
   --text-2: #4c5650;
-  --text-3: #808a84;
+  --text-3: #626f6a;
 
-  --accent: #0e9f76;
+  --accent: #08785d;
   --accent-strong: #0b7f5e;
   --accent-soft: #e0f4ec;
   --accent-contrast: #ffffff;
@@ -33,23 +33,20 @@
   --c-expense: #7b5cd6;
   --c-expense-soft: #ece7fa;
 
-  --hero-bg: radial-gradient(120% 140% at 100% 0%, #1f3b31 0%, #121a17 55%, #0b0f0d 100%);
-  --hero-text: #eef6f2;
-  --hero-muted: #9fb2a9;
 
-  --radius-sm: 8px;
-  --radius: 12px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
+  --radius-sm: 6px;
+  --radius: 7px;
+  --radius-lg: 8px;
+  --radius-xl: 8px;
   --shadow-sm: 0 1px 2px rgb(16 24 20 / 6%);
   --shadow: 0 1px 2px rgb(16 24 20 / 5%), 0 8px 24px -12px rgb(16 24 20 / 14%);
   --shadow-lg: 0 24px 64px -16px rgb(10 16 13 / 32%);
   --focus: 0 0 0 3px rgb(14 159 118 / 30%);
 
-  --sidebar-width: 248px;
+  --sidebar-width: 224px;
   --topbar-height: 64px;
   --tabbar-height: 64px;
-  --page-max: 1120px;
+  --page-max: 1200px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -64,7 +61,7 @@
   --border-strong: #33403a;
   --text: #e8efeb;
   --text-2: #a9b6af;
-  --text-3: #74827b;
+  --text-3: #95a59e;
 
   --accent: #2fd29f;
   --accent-strong: #5be3b7;
@@ -83,7 +80,6 @@
   --c-expense: #a58bf2;
   --c-expense-soft: rgb(165 139 242 / 14%);
 
-  --hero-bg: radial-gradient(120% 140% at 100% 0%, #1d3a2f 0%, #111816 55%, #0a0d0c 100%);
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
   --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 12px 32px -16px rgb(0 0 0 / 60%);
   --shadow-lg: 0 24px 64px -12px rgb(0 0 0 / 70%);

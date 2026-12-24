@@ -7,13 +7,15 @@ services:
     environment:
       PORT: "${CAR_UTILS_API_INTERNAL_PORT:-3001}"
       HOST: "0.0.0.0"
+      CAR_UTILS_RUNTIME: docker
+      CAR_UTILS_PUBLIC_HOST: "${CAR_UTILS_HOST:-127.0.0.1}"
       CAR_UTILS_DB_PATH: /app/data/car-utils.sqlite
       CORS_ORIGIN: "http://localhost:${CAR_UTILS_WEB_PORT:-5173}"
       AUTH_SESSION_DAYS: "${AUTH_SESSION_DAYS:-30}"
       AUTH_COOKIE_SECURE: "${AUTH_COOKIE_SECURE:-false}"
       AUTH_PASSWORD_PEPPER: "${AUTH_PASSWORD_PEPPER:-}"
     ports:
-      - "${CAR_UTILS_API_PORT:-3001}:${CAR_UTILS_API_INTERNAL_PORT:-3001}"
+      - "127.0.0.1:${CAR_UTILS_API_PORT:-3001}:${CAR_UTILS_API_INTERNAL_PORT:-3001}"
     volumes:
       - car-utils-sqlite:/app/data
     healthcheck:
@@ -41,7 +43,7 @@ services:
       car-utils-server:
         condition: service_healthy
     ports:
-      - "${CAR_UTILS_APP_PORT:-4173}:80"
+      - "${CAR_UTILS_HOST:-127.0.0.1}:${CAR_UTILS_APP_PORT:-4173}:80"
     healthcheck:
       test:
         - CMD-SHELL

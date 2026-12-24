@@ -1,13 +1,16 @@
 import type { FastifyInstance } from "fastify";
 import type { ProductLookup } from "./productLookup.js";
+import { requireAuthenticatedUser } from "./authRoutes.js";
+import type { SQLiteAuthRepository } from "./authRepository.js";
 
 type ProductLookupQuery = {
   query?: string;
 };
 
-export function registerProductLookupRoutes(app: FastifyInstance, productLookup: ProductLookup) {
+export function registerProductLookupRoutes(app: FastifyInstance, productLookup: ProductLookup, auth: SQLiteAuthRepository) {
   app.get<{ Querystring: ProductLookupQuery }>("/api/product-lookup", async (request, reply) => {
-    const query = request.query.query?.trim() ?? "";
+    if (!requireAuthenticatedUser(request, reply, auth)) return;
+    const query = typeof request.query.query === "string" ? request.query.query.trim() : "";
     if (query.length < 2 || query.length > 120) {
       return reply.code(400).send({
         error: "INVALID_PRODUCT_QUERY",

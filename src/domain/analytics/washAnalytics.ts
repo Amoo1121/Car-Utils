@@ -26,9 +26,25 @@ export function calculateWashOverview(washRecords: WashRecord[]): WashOverviewSt
   };
 }
 
+/** Build once per account and wash history, not once per product or keystroke. */
+export function indexWashUsage(records: WashRecord[]) {
+  const byProduct = new Map<string, { count: number; used: number }>();
+  for (const record of records) {
+    if (isDeleted(record)) continue;
+    for (const row of record.products ?? []) {
+      if (!row.productId) continue;
+      const usage = byProduct.get(row.productId) ?? { count: 0, used: 0 };
+      usage.count++;
+      usage.used += convertWashAmount(row.usedAmount ?? 0, row.usedUnit);
+      byProduct.set(row.productId, usage);
+    }
+  }
+  return byProduct;
+}
+
 export function calculateWashProductInventory(
   product: WashProduct,
-  washRecords: WashRecord[],
+  washRecords: WashRecord[] | ReturnType<typeof indexWashUsage>,
 ): WashProductInventoryStats {
   const firstCapacityPurchase = product.purchases.find((purchase) => purchase.capacity != null && purchase.capacity > 0);
   const unit = firstCapacityPurchase?.capacityUnit ?? "ml";
@@ -36,21 +52,14 @@ export function calculateWashProductInventory(
     (sum, purchase) => sum + convertWashAmount(purchase.capacity ?? 0, purchase.capacityUnit ?? unit),
     0,
   );
-  const used = washRecords
-    .filter((record) => !isDeleted(record))
-    .reduce((sum, record) => {
-      const recordUsed = (record.products ?? [])
-        .filter((usage) => usage.productId === product.id)
-        .reduce((usageSum, usage) => usageSum + convertWashAmount(usage.usedAmount ?? 0, usage.usedUnit), 0);
-      return sum + recordUsed;
-    }, 0);
+  const usage = Array.isArray(washRecords) ? indexWashUsage(washRecords) : washRecords;
+  const used = usage.get(product.id)?.used ?? 0;
   const remainingBase = Math.max(purchased - used, 0);
-  const displayUnit = unit === "L" || unit === "kg" ? unit : unit;
   const divisor = unit === "L" || unit === "kg" ? 1000 : 1;
 
   return {
     hasCapacity: purchased > 0,
-    unit: displayUnit,
+    unit,
     purchased: purchased / divisor,
     used: used / divisor,
     remaining: remainingBase / divisor,

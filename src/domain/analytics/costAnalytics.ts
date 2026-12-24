@@ -13,9 +13,11 @@ export type MonthlyCost = {
   total: number;
 };
 
-export type CostPeriod = "30d" | "90d" | "ytd" | "12m" | "all";
+export type CostPeriod = "month" | "30d" | "90d" | "ytd" | "12m" | "all";
+export type DateRange = { start: string; end: string };
 
 export const costPeriodLabels: Record<CostPeriod, string> = {
+  month: "本月",
   "30d": "近 30 天",
   "90d": "近 90 天",
   ytd: "今年",
@@ -43,22 +45,26 @@ export type CostSummary = {
 export function periodStart(period: CostPeriod, now = today()) {
   const date = new Date(Number(now.slice(0, 4)), Number(now.slice(5, 7)) - 1, Number(now.slice(8, 10)));
   if (period === "all") return "";
+  if (period === "month") return now.slice(0, 7) + "-01";
   if (period === "ytd") return `${now.slice(0, 4)}-01-01`;
   if (period === "30d") date.setDate(date.getDate() - 29);
   if (period === "90d") date.setDate(date.getDate() - 89);
   if (period === "12m") {
-    date.setMonth(date.getMonth() - 11);
-    date.setDate(1);
+    date.setMonth(date.getMonth() - 11, 1);
   }
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-export function filterByPeriod<T extends { date: string }>(items: T[], period: CostPeriod, now = today()) {
-  const start = periodStart(period, now);
-  return items.filter((item) => item.date >= start && item.date <= now);
+export function resolvePeriod(period: CostPeriod | DateRange, now = today()): DateRange {
+  return typeof period === "string" ? { start: periodStart(period, now), end: now } : period;
 }
 
-export function summarizeCosts(vehicle: Vehicle, records: CostRecords, period: CostPeriod, now = today()): CostSummary {
+export function filterByPeriod<T extends { date: string }>(items: T[], period: CostPeriod | DateRange, now = today()) {
+  const { start, end } = resolvePeriod(period, now);
+  return items.filter((item) => item.date >= start && item.date <= end);
+}
+
+export function summarizeCosts(vehicle: Vehicle, records: CostRecords, period: CostPeriod | DateRange, now = today()): CostSummary {
   const fuel = filterByPeriod(records.fuelRecords.filter((record) => !isDeleted(record)), period, now);
   const wash = filterByPeriod(records.washRecords.filter((record) => !isDeleted(record)), period, now);
   const expense = filterByPeriod(records.expenseRecords.filter((record) => !isDeleted(record)), period, now);
@@ -74,9 +80,9 @@ export function summarizeCosts(vehicle: Vehicle, records: CostRecords, period: C
     ...records.washRecords,
     ...records.expenseRecords,
   ]);
-  const start = periodStart(period, now);
+  const { start, end } = resolvePeriod(period, now);
   const before = readings.filter((reading) => reading.date < start).at(-1);
-  const inside = readings.filter((reading) => reading.date >= start && reading.date <= now);
+  const inside = readings.filter((reading) => reading.date >= start && reading.date <= end);
   const startKm = before?.odometer ?? inside[0]?.odometer;
   const endKm = inside.reduce<number | undefined>((max, reading) => Math.max(max ?? 0, reading.odometer), undefined);
   const distance = startKm != null && endKm != null && endKm > startKm ? endKm - startKm : 0;
@@ -120,7 +126,7 @@ export function monthlyCosts(records: CostRecords, months = 12, now = today()): 
   const index = new Map(result.map((item) => [item.month, item]));
   const add = (date: string, key: CostCategory, amount: number) => {
     const bucket = index.get(date.slice(0, 7));
-    if (!bucket || !Number.isFinite(amount)) return;
+    if (!bucket || date > now || !Number.isFinite(amount)) return;
     bucket[key] += amount;
     bucket.total += amount;
   };

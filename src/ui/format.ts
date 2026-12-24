@@ -5,7 +5,7 @@ const preciseCurrencyFormatter = new Intl.NumberFormat("zh-CN", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-const integerFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 });
+const distanceFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
 export function money(value: number | undefined, precise = false) {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -15,7 +15,7 @@ export function money(value: number | undefined, precise = false) {
 /** Money with cents only when they matter (e.g. ¥23.50 but ¥230). */
 export function moneySmart(value: number | undefined) {
   if (value == null || !Number.isFinite(value)) return "—";
-  return Math.abs(value) < 100 && Math.round(value) !== value ? money(value, true) : money(value);
+  return money(value, Math.round(value) !== value);
 }
 
 export function num(value: number | undefined, digits = 1) {
@@ -25,7 +25,7 @@ export function num(value: number | undefined, digits = 1) {
 
 export function km(value: number | undefined) {
   if (value == null || !Number.isFinite(value) || value <= 0) return "—";
-  return `${integerFormatter.format(value)} km`;
+  return `${distanceFormatter.format(value)} km`;
 }
 
 export function monthLabel(month: string) {

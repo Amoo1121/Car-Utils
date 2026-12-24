@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mergeStores, normalizeStore, emptyStore, filterActive, type Store } from "../shared/carData";
+import { hasNewerEntities } from "../domain/store/merge";
 import { mergeAuthenticatedStoreSources, scopeStoreToAuthenticatedUser } from "../domain/user/authStore";
 import { createAuthenticatedStoreRepository } from "../repositories/hybridStoreRepository";
 import { createLocalStorageStoreRepository } from "../repositories/localStorageStoreRepository";
 import { authRepository, type AuthCredentials, type AuthUser } from "../repositories/authRepository";
 import type { PersistenceStatusSnapshot, StoreRepository } from "../repositories/storeRepository";
 
-export type SessionStatus = "checking" | "signed_out" | "loading" | "ready";
+export type SessionStatus = "checking" | "signed_out" | "loading" | "ready" | "unavailable";
 
 const REFRESH_ON_FOCUS_AFTER_MS = 30_000;
 
@@ -24,6 +25,7 @@ export function useSession() {
   const storeRef = useRef(store);
   const repositoryRef = useRef<StoreRepository | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
+  const reading = useRef(false);
   const lastSyncRef = useRef(0);
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
@@ -43,13 +45,21 @@ export function useSession() {
       });
 
       const result = await repository.load();
-      if (!isActive()) return;
+      if (!isActive() || repositoryRef.current !== repository) return;
+      if (result.persistenceStatus.status === "session_changed" || (!result.remoteAvailable && result.source === "empty")) {
+        throw new Error("无法读取当前账户账本，请重新连接。");
+      }
       // Data recorded before password accounts existed lives in the unscoped localStorage key.
-      const legacyStore = createLocalStorageStoreRepository().loadLegacyStore();
-      const merged = mergeAuthenticatedStoreSources(result.store, legacyStore, user);
-      if (result.source === "empty" || merged.importedLegacy) await repository.replace(merged.store);
+      const legacy = createLocalStorageStoreRepository().loadPreAuthBackup(user.id, result.source === "empty");
+      const merged = mergeAuthenticatedStoreSources(result.store, legacy?.store, user);
+      let next = merged.store;
+      if (result.source === "empty" || merged.importedLegacy) {
+        const reconciled = await repository.save(next);
+        if (reconciled) next = scopeStoreToAuthenticatedUser(reconciled, user);
+        if (repository.getPersistenceStatus()?.status === "backend_persisted" && merged.importedLegacy) legacy?.markImported();
+      }
       lastSyncRef.current = Date.now();
-      if (isActive()) applyStore(merged.store);
+      if (isActive() && repositoryRef.current === repository) applyStore(next);
     },
     [applyStore],
   );
@@ -71,7 +81,7 @@ export function useSession() {
       })
       .catch((error) => {
         console.warn("Failed to restore the Car Utils session.", error);
-        if (active) setStatus("signed_out");
+        if (active) setStatus("unavailable");
       });
     return () => {
       active = false;
@@ -83,7 +93,13 @@ export function useSession() {
     (next: Store) => {
       applyStore(next);
       lastSyncRef.current = Date.now();
-      void repositoryRef.current?.save(next);
+      const repository = repositoryRef.current;
+      void repository?.save(next).then((saved) => {
+        const user = authUserRef.current;
+        if (saved && user && repository === repositoryRef.current && storeRef.current === next) {
+          applyStore(scopeStoreToAuthenticatedUser(saved, user));
+        }
+      });
     },
     [applyStore],
   );
@@ -91,22 +107,55 @@ export function useSession() {
   const refresh = useCallback(async () => {
     const repository = repositoryRef.current;
     const user = authUserRef.current;
-    if (!repository || !user) return;
+    if (!repository || !user || reading.current) return;
+    reading.current = true;
     setRefreshing(true);
     try {
-      const current = storeRef.current;
       const result = await repository.load();
+      if (repositoryRef.current !== repository || !result.remoteAvailable) return;
+      const current = storeRef.current;
       // Keep anything that only exists locally (e.g. saved while the server was down).
       const next = scopeStoreToAuthenticatedUser(mergeStores(current, result.store), user);
       applyStore(next);
-      if (result.remoteAvailable && hasLocalOnlyChanges(current, result.store)) {
+      if (hasNewerEntities(current, result.store)) {
         void repository.save(next);
       }
       lastSyncRef.current = Date.now();
     } finally {
+      reading.current = false;
       setRefreshing(false);
     }
   }, [applyStore]);
+
+  // A temporary API outage may not trigger a browser online or focus event.
+  useEffect(() => {
+    if (status !== "ready") return;
+    if (
+      !["save_failed", "save_failed_local_backup_only", "backend_unavailable_using_local_backup"].includes(
+        persistence?.status ?? "",
+      )
+    )
+      return;
+    const retry = () => {
+      if (!document.hidden) void refresh();
+    };
+    const timer = window.setInterval(retry, 30_000);
+    window.addEventListener("online", retry);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", retry);
+    };
+  }, [status, persistence?.status, refresh]);
+
+  useEffect(() => {
+    if (persistence?.status !== "save_failed" && persistence?.status !== "saving") return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [persistence?.status]);
 
   // Pick up changes made on another device (e.g. the phone) when the window regains focus.
   useEffect(() => {
@@ -128,16 +177,10 @@ export function useSession() {
   const authenticate = useCallback(
     async (mode: "login" | "register", credentials: AuthCredentials) => {
       const user = mode === "login" ? await authRepository.login(credentials) : await authRepository.register(credentials);
+      // Keep the form mounted so the user can see and retry a ledger-load error.
+      await initialize(user);
       setAuthUser(user);
-      setStatus("loading");
-      try {
-        await initialize(user);
-        setStatus("ready");
-      } catch (error) {
-        setAuthUser(null);
-        setStatus("signed_out");
-        throw error;
-      }
+      setStatus("ready");
     },
     [initialize],
   );
@@ -153,10 +196,15 @@ export function useSession() {
   }, [applyStore]);
 
   const logout = useCallback(async () => {
+    if (["saving", "save_failed"].includes(repositoryRef.current?.getPersistenceStatus()?.status ?? "")) {
+      window.alert("账本尚未保存，请先重试或导出备份。");
+      return;
+    }
     try {
       await authRepository.logout();
-    } finally {
       clear();
+    } catch {
+      window.alert("无法连接服务，退出未完成。请恢复连接后重试。");
     }
   }, [clear]);
 
@@ -172,12 +220,13 @@ export function useSession() {
   const replaceStore = useCallback(
     (next: Store) => {
       const user = authUserRef.current;
-      const normalized = normalizeStore(next);
-      const scoped = user ? scopeStoreToAuthenticatedUser(normalized, user) : normalized;
+      if (!user || user.id !== authUser?.id || !repositoryRef.current) throw new Error("账户已切换，请重新操作。");
+      const merged = mergeStores(storeRef.current, next);
+      const scoped = scopeStoreToAuthenticatedUser({ ...merged, syncState: next.syncState ?? merged.syncState }, user);
       commit(scoped);
       return scoped;
     },
-    [commit],
+    [commit, authUser?.id],
   );
 
   return {
@@ -199,16 +248,3 @@ export function useSession() {
 }
 
 export type Session = ReturnType<typeof useSession>;
-
-const collections = ["vehicles", "fuelRecords", "washRecords", "washProducts", "expenseRecords"] as const;
-
-/** True when the local store has entities that are missing or newer than on the server. */
-export function hasLocalOnlyChanges(local: Store, remote: Store) {
-  return collections.some((key) => {
-    const remoteItems = new Map((remote[key] as { id: string; updatedAt?: number }[]).map((item) => [item.id, item.updatedAt ?? 0]));
-    return (local[key] as { id: string; updatedAt?: number }[]).some((item) => {
-      const remoteUpdatedAt = remoteItems.get(item.id);
-      return remoteUpdatedAt == null || (item.updatedAt ?? 0) > remoteUpdatedAt;
-    });
-  });
-}

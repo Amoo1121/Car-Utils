@@ -31,7 +31,7 @@ function Root() {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && !document.querySelector(".sheet-layer")) {
         event.preventDefault();
         setPaletteOpen((open) => !open);
       }
@@ -49,6 +49,16 @@ function Root() {
     );
   }
 
+  if (session.status === "unavailable") {
+    return (
+      <main className="boot-screen">
+        <BrandMark size={48} />
+        <h1>暂时无法连接本机账本</h1>
+        <p>请确认 Car Utils 后台服务已启动。已有备份不会被清空。</p>
+        <button type="button" className="button button-primary" onClick={() => location.reload()}>重新连接</button>
+      </main>
+    );
+  }
   if (session.status === "signed_out" || !session.authUser) {
     return <AuthScreen onAuthenticate={session.authenticate} />;
   }

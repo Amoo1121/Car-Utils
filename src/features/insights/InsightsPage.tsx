@@ -1,13 +1,13 @@
 import { BarChart3, Gauge, Info, Trophy } from "lucide-react";
 import { useMemo, useState } from "react";
 import { calculateConsumption } from "../../domain/analytics/consumption";
-import { costPeriodLabels, filterByPeriod, monthlyCosts, summarizeCosts, type CostPeriod } from "../../domain/analytics/costAnalytics";
+import { filterByPeriod, monthlyCosts, resolvePeriod, summarizeCosts } from "../../domain/analytics/costAnalytics";
 import { calculateFuelInsights } from "../../domain/analytics/fuelAnalytics";
-import { compactDate, filterActive, paidUnitPrice } from "../../shared/carData";
+import { compactDate, filterActive } from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
 import { BarList, LineChart, StackedBars } from "../../ui/charts";
 import { EmptyState } from "../../ui/EmptyState";
-import { Segmented } from "../../ui/fields";
+import { PeriodFilter, type Period } from "../../ui/PeriodFilter";
 import { km, money, num, shortMonth } from "../../ui/format";
 import { categoryColors } from "../../ui/palette";
 
@@ -15,7 +15,7 @@ const confidenceLabels = { none: "暂无数据", low: "样本较少", medium: "�
 
 export function InsightsPage() {
   const { vehicle, fuelRecords, washRecords, expenseRecords, openEditor } = useWorkspace();
-  const [period, setPeriod] = useState<CostPeriod>("12m");
+  const [period, setPeriod] = useState<Period>("12m");
 
   const data = useMemo(() => {
     if (!vehicle) return null;
@@ -24,16 +24,20 @@ export function InsightsPage() {
     const expense = filterActive(expenseRecords);
     const records = { fuelRecords: fuel, washRecords: wash, expenseRecords: expense };
     const summary = summarizeCosts(vehicle, records, period);
-    const consumption = calculateConsumption(vehicle, fuel);
-    const periodFuel = filterByPeriod(fuel, period).sort((a, b) => a.date.localeCompare(b.date));
-    const months = period === "30d" || period === "90d" ? 6 : period === "all" ? Math.max(monthsSpan(records), 6) : 12;
-    const periodWash = filterByPeriod(wash, period);
+    const range = resolvePeriod(period);
+    const periodFuel = filterByPeriod(fuel, range);
+    const periodWash = filterByPeriod(wash, range);
+    const filtered = { fuelRecords: periodFuel, washRecords: periodWash, expenseRecords: filterByPeriod(expense, range) };
+    const consumption = calculateConsumption(vehicle, periodFuel);
+    const dates = [...periodFuel, ...periodWash, ...filtered.expenseRecords].map((item) => item.date);
+    const start = range.start || dates.sort()[0] || range.end;
+    const span = monthIndex(range.end) - monthIndex(start) + 1;
     return {
       summary,
       consumption,
-      months: monthlyCosts(records, Math.min(months, 36)),
-      pricePoints: periodFuel.slice(-24).map((record) => ({ label: compactDate(record.date), value: paidUnitPrice(record), detail: record.station || undefined })),
-      stations: calculateFuelInsights(vehicle, periodFuel),
+      months: monthlyCosts(filtered, Math.min(span, 36), range.end),
+      truncated: span > 36,
+      stations: calculateFuelInsights(vehicle, periodFuel, consumption, 24),
       wash: {
         count: periodWash.length,
         average: periodWash.length ? periodWash.reduce((sum, record) => sum + record.cost, 0) / periodWash.length : 0,
@@ -43,7 +47,11 @@ export function InsightsPage() {
   }, [expenseRecords, fuelRecords, period, vehicle, washRecords]);
 
   if (!vehicle || !data) {
-    return <EmptyState icon={<BarChart3 size={36} />} title="还没有车辆">添加车辆并记录几笔后，这里会显示油耗、成本和趋势。</EmptyState>;
+    return (
+      <EmptyState icon={<BarChart3 size={36} />} title="还没有车辆">
+        添加车辆并记录几笔后，这里会显示油耗、成本和趋势。
+      </EmptyState>
+    );
   }
 
   const { summary, consumption } = data;
@@ -55,39 +63,49 @@ export function InsightsPage() {
       <header className="page-head">
         <div>
           <h1>洞察</h1>
-          <p>{vehicle.nickname} · {costPeriodLabels[period]}</p>
+          <p>{vehicle.nickname} · 按所选期间的记录统计</p>
         </div>
-        <Segmented
-          label="统计周期"
-          options={(Object.keys(costPeriodLabels) as CostPeriod[]).map((value) => ({ value, label: costPeriodLabels[value] }))}
-          size="sm"
-          value={period}
-          onChange={setPeriod}
-        />
+        <PeriodFilter value={period} onChange={setPeriod} />
       </header>
 
       <section className="kpi-grid">
-        <Kpi label="总支出" value={money(summary.total)} detail={`${summary.recordCount} 笔`} />
-        <Kpi label="行驶里程" value={km(summary.distance)} detail={summary.distance ? "根据各记录里程推算" : "记录里程后可统计"} />
-        <Kpi label="每公里成本" value={summary.costPerKm ? `${money(summary.costPerKm, true)}` : "—"} detail="含加油、洗车与全部费用" />
+        <Kpi label="总支出" value={money(summary.total, true)} detail={`${summary.recordCount} 笔`} />
+        <Kpi
+          label="行驶里程"
+          value={km(summary.distance)}
+          detail={summary.distance ? "含期初前最近一次读数至期末读数" : "记录里程后可统计"}
+        />
+        <Kpi
+          label="每公里成本"
+          value={summary.costPerKm ? `${money(summary.costPerKm, true)}` : "—"}
+          detail="含加油、洗车与全部费用"
+        />
         <Kpi
           label={isEv ? "平均电耗" : "平均油耗"}
           value={consumption.average ? `${num(consumption.average, 2)}` : "—"}
           unit={consumption.average ? `${unit}/100km` : undefined}
-          detail={consumption.average ? `${confidenceLabels[consumption.confidence]} · ${consumption.intervals.length} 个区间` : consumption.hint ?? ""}
+          detail={
+            consumption.average
+              ? `${confidenceLabels[consumption.confidence]} · ${consumption.intervals.length} 个区间`
+              : (consumption.hint ?? "")
+          }
         />
       </section>
 
       <section className="card">
         <header className="card-head">
-          <h2>月度支出</h2>
+          <h2>月度支出{data.truncated && " · 仅展示末 36 个月"}</h2>
           <span className="card-sub">
-            {isEv ? "充电" : "加油"} {money(summary.fuel)} · 洗车 {money(summary.wash)} · 其他 {money(summary.expense)}
+            {isEv ? "充电" : "加油"} {money(summary.fuel, true)} · 洗车 {money(summary.wash, true)} · 其他{" "}
+            {money(summary.expense, true)}
           </span>
         </header>
         <StackedBars
-          data={data.months.map((month) => ({ ...month, label: shortMonth(month.month) }))}
-          format={(value) => money(value)}
+          data={data.months.map((month) => ({
+            ...month,
+            label: data.months.length > 12 ? month.month.slice(2).replace("-", "/") : shortMonth(month.month),
+          }))}
+          format={(value) => money(value, true)}
           labelFor={(item) => item.label}
           series={[
             { key: "fuel", label: isEv ? "充电" : "加油", color: categoryColors.fuel },
@@ -124,16 +142,20 @@ export function InsightsPage() {
                 referenceValue={consumption.average}
               />
               <dl className="mini-stats">
-                {consumption.best && (
+                {consumption.intervals.length > 1 && consumption.best && (
                   <div>
                     <dt>最省</dt>
-                    <dd>{num(consumption.best.per100km, 1)} · {consumption.best.toDate}</dd>
+                    <dd>
+                      {num(consumption.best.per100km, 1)} · {consumption.best.toDate}
+                    </dd>
                   </div>
                 )}
-                {consumption.worst && (
+                {consumption.intervals.length > 1 && consumption.worst && (
                   <div>
                     <dt>最费</dt>
-                    <dd>{num(consumption.worst.per100km, 1)} · {consumption.worst.toDate}</dd>
+                    <dd>
+                      {num(consumption.worst.per100km, 1)} · {consumption.worst.toDate}
+                    </dd>
                   </div>
                 )}
                 <div>
@@ -147,7 +169,11 @@ export function InsightsPage() {
               <Info size={20} />
               <p>{consumption.hint}</p>
               {consumption.hint?.includes("容量") && (
-                <button className="button button-soft button-sm" type="button" onClick={() => openEditor({ kind: "vehicle", vehicleId: vehicle.id })}>
+                <button
+                  className="button button-soft button-sm"
+                  type="button"
+                  onClick={() => openEditor({ kind: "vehicle", vehicleId: vehicle.id })}
+                >
                   填写容量
                 </button>
               )}
@@ -160,7 +186,7 @@ export function InsightsPage() {
             <h2>{isEv ? "电价" : "油价"}走势</h2>
             <span className="card-sub">实付单价</span>
           </header>
-          <LineChart color="var(--accent)" format={(value) => `${money(value, true)}/${unit}`} points={data.pricePoints} />
+          <LineChart color="var(--accent)" format={(value) => `${money(value, true)}/${unit}`} points={data.stations.pricePoints} />
         </section>
       </div>
 
@@ -184,12 +210,12 @@ export function InsightsPage() {
           />
           {data.stations.canCompareStations && (
             <div className="station-compare">
-              <h3>谁家更耐跑</h3>
+              <h3>每升行驶里程相对均值</h3>
               <ul>
                 {data.stations.stationPerformances.slice(0, 4).map((item) => (
                   <li key={`${item.station}-${item.grade}`}>
                     <span>
-                      {item.station} · {item.grade}
+                      {item.station} · {item.grade} · {item.intervals} 段
                     </span>
                     <strong className={item.relativeToAverage >= 0 ? "positive" : "warn"}>
                       {item.relativeToAverage >= 0 ? "+" : ""}
@@ -198,6 +224,7 @@ export function InsightsPage() {
                   </li>
                 ))}
               </ul>
+              <p className="card-sub">受路况、驾驶习惯和混油影响，不能据此判定油品质量。</p>
             </div>
           )}
         </section>
@@ -211,9 +238,23 @@ export function InsightsPage() {
             items={[
               ...(summary.fuel > 0 ? [{ label: isEv ? "充电" : "加油", value: summary.fuel, color: categoryColors.fuel }] : []),
               ...(summary.wash > 0
-                ? [{ label: "洗车", value: summary.wash, color: categoryColors.wash, detail: data.wash.count ? `${data.wash.count} 次 · 平均 ${money(data.wash.average)}${data.wash.interval ? ` · 约每 ${num(data.wash.interval, 0)} 天` : ""}` : undefined }]
+                ? [
+                    {
+                      label: "洗车",
+                      value: summary.wash,
+                      color: categoryColors.wash,
+                      detail: data.wash.count
+                        ? `${data.wash.count} 次 · 平均 ${money(data.wash.average)}${data.wash.interval ? ` · 约每 ${num(data.wash.interval, 0)} 天` : ""}`
+                        : undefined,
+                    },
+                  ]
                 : []),
-              ...summary.byExpenseCategory.map((item) => ({ label: item.label, value: item.amount, color: categoryColors.expense, detail: `${item.count} 笔` })),
+              ...summary.byExpenseCategory.map((item) => ({
+                label: item.label,
+                value: item.amount,
+                color: categoryColors.expense,
+                detail: `${item.count} 笔`,
+              })),
             ].sort((a, b) => b.value - a.value)}
           />
         </section>
@@ -243,10 +284,6 @@ function averageInterval(dates: string[]) {
   return (last - first) / 86_400_000 / (sorted.length - 1);
 }
 
-function monthsSpan(records: { fuelRecords: { date: string }[]; washRecords: { date: string }[]; expenseRecords: { date: string }[] }) {
-  const dates = [...records.fuelRecords, ...records.washRecords, ...records.expenseRecords].map((item) => item.date).sort();
-  if (!dates.length) return 0;
-  const first = dates[0];
-  const now = new Date();
-  return (now.getFullYear() - Number(first.slice(0, 4))) * 12 + now.getMonth() + 1 - Number(first.slice(5, 7)) + 1;
+function monthIndex(date: string) {
+  return Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
 }

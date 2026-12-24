@@ -339,7 +339,7 @@
   position: fixed;
   left: 50%;
   bottom: 24px;
-  z-index: 200;
+  z-index: 90;
   display: grid;
   gap: 8px;
   width: min(440px, calc(100vw - 32px));

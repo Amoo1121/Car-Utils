@@ -27,12 +27,14 @@ export function normalizeStore(value: unknown): Store {
   return migrateData(value);
 }
 
-export function migrateData(raw: unknown): Store {
+export function migrateData(raw: unknown, migratedAt = Date.now()): Store {
   if (!raw || typeof raw !== "object") return createEmptyStore();
 
   const store = raw as Partial<Store>;
+  if (store.schemaVersion != null && store.schemaVersion > DATA_SCHEMA_VERSION) {
+    throw new Error("账本版本较新，请先更新 Car Utils。");
+  }
   const deviceId = typeof store.deviceId === "string" ? store.deviceId : getOrCreateDeviceId();
-  const migratedAt = Date.now();
 
   const users = Array.isArray(store.users)
     ? store.users.map((user) => migrateUser(user, deviceId, migratedAt))
@@ -90,7 +92,9 @@ export function parseStoreBackup(text: string): Store {
   }
 
   const candidate = parsed as Partial<CarUtilsBackup> & Partial<Store>;
+  if ((candidate.schemaVersion ?? 0) > DATA_SCHEMA_VERSION) throw new Error("该备份来自更新版本，请先更新应用。");
   const storeValue = candidate.app === "car-utils" && candidate.store ? candidate.store : parsed;
+  validateImportShape(storeValue);
   const store = normalizeStore(storeValue);
   const hasKnownShape =
     Array.isArray((storeValue as Partial<Store>).users) ||
@@ -103,6 +107,44 @@ export function parseStoreBackup(text: string): Store {
   }
 
   return store;
+}
+
+export function validateImportShape(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("备份内容无效");
+  const raw = value as Record<string, unknown>;
+  for (const key of ["users", "vehicles", "fuelRecords", "washRecords", "washProducts", "expenseRecords"]) {
+    const rows = raw[key];
+    if (rows == null) continue;
+    if (!Array.isArray(rows)) throw new Error("无效的记录集合：" + key);
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("无效记录：" + key);
+      for (const field of ["date", "station", "email", "brand", "nickname", "name", "model", "plate", "title", "category", "notes",
+        "note", "fuelGrade", "shopName", "vendor", "id", "userId", "vehicleId", "energyType", "description", "sourceUrl",
+        "imageUrl", "location", "washType"]) {
+        if (row[field] != null && typeof row[field] !== "string") throw new Error("无效字段：" + field);
+      }
+      if (row.date && !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) throw new Error("备份日期格式无效");
+      if (row.effectRating != null && ![1, 2, 3, 4, 5].includes(row.effectRating)) throw new Error("洗车评分无效");
+      if (row.items != null && (!Array.isArray(row.items) || row.items.some((item: unknown) => typeof item !== "string"))) {
+        throw new Error("洗车项目无效");
+      }
+      for (const field of ["products", "purchases"]) {
+        if (row[field] == null) continue;
+        if (!Array.isArray(row[field])) throw new Error("耗材记录无效");
+        for (const item of row[field]) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("耗材记录无效");
+          for (const name of ["name", "productId", "step", "date", "category", "note", "capacityUnit", "usedUnit"]) {
+            if (item[name] != null && typeof item[name] !== "string") throw new Error("耗材字段无效：" + name);
+          }
+          for (const name of ["usedAmount", "capacity", "purchasePrice", "estimatedCost", "cost"]) {
+            if (item[name] != null && (typeof item[name] === "object" || !Number.isFinite(Number(item[name])))) {
+              throw new Error("耗材数值无效：" + name);
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 export function countStoreItems(store: Store): StoreCounts {
@@ -256,6 +298,11 @@ function consolidateUsers(users: User[]) {
     idMap.set(existing.id, merged.id);
     idMap.set(user.id, merged.id);
   });
+
+  // A third, older duplicate can change the canonical id a second time.
+  for (const user of users) {
+    if (user.email) idMap.set(user.id, usersByEmail.get(user.email)!.id);
+  }
 
   return {
     users: [...usersByEmail.values(), ...anonymousUsers],

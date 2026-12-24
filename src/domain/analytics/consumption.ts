@@ -61,52 +61,51 @@ export function calculateConsumption(vehicle: Vehicle, fuelRecords: FuelRecord[]
   const unit = energyUnit(vehicle);
   const capacity = capacityOf(vehicle);
   const ordered = fuelRecords
-    .filter((record) => !isDeleted(record) && record.vehicleId === vehicle.id && hasOdometer(record))
-    .sort((a, b) => a.odometer! - b.odometer! || a.date.localeCompare(b.date));
+    .filter((record) => !isDeleted(record) && record.vehicleId === vehicle.id)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
 
+  // Keep partial refuels even without odometer readings. A valid full-to-full
+  // stretch replaces (never overlaps) any gauge estimates inside that stretch.
   const intervals: ConsumptionInterval[] = [];
-  const coveredUntil = new Set<string>();
-
-  // Gauge method: requires capacity and recorded levels on both ends.
-  if (capacity) {
-    for (let index = 1; index < ordered.length; index += 1) {
-      const previous = ordered[index - 1];
-      const current = ordered[index];
-      const levelAfter = previous.fuelLevelAfter ?? (previous.fullTank ? 100 : undefined);
-      const levelBefore = current.fuelLevelBefore;
-      if (levelAfter == null || levelBefore == null) continue;
-
+  let anchor: FuelRecord | undefined;
+  let anchorStart = 0;
+  let volume = 0;
+  let mixed = false;
+  let previous: FuelRecord | undefined;
+  for (const current of ordered) {
+    if (anchor) volume += current.volume;
+    if (previous && hasOdometer(previous) && hasOdometer(current)) {
       const distance = current.odometer! - previous.odometer!;
-      const consumed = capacity * ((levelAfter - levelBefore) / 100);
-      const interval = buildInterval(previous, current, distance, consumed, "gauge");
-      if (interval) {
-        intervals.push(interval);
-        coveredUntil.add(current.id);
-      }
-    }
-  }
-
-  // Full-tank method for stretches the gauge method could not cover.
-  let anchorIndex = -1;
-  for (let index = 0; index < ordered.length; index += 1) {
-    const record = ordered[index];
-    if (!record.fullTank) continue;
-
-    if (anchorIndex >= 0) {
-      const anchor = ordered[anchorIndex];
-      const stretch = ordered.slice(anchorIndex + 1, index + 1);
-      const alreadyCovered = stretch.every((item) => coveredUntil.has(item.id));
-      if (!alreadyCovered) {
-        const consumed = stretch.reduce((sum, item) => sum + item.volume, 0);
-        const distance = record.odometer! - anchor.odometer!;
-        const interval = buildInterval(anchor, record, distance, consumed, "full_tank");
+      const after = previous.fuelLevelAfter ?? (previous.fullTank ? 100 : undefined);
+      const before = current.fuelLevelBefore;
+      if (capacity && after != null && before != null && after <= 100 && before >= 0) {
+        const interval = buildInterval(previous, current, distance, capacity * (after - before) / 100, "gauge");
         if (interval) intervals.push(interval);
       }
     }
-    anchorIndex = index;
+
+    if (hasOdometer(current) && current.fullTank && (current.fuelLevelAfter ?? 100) === 100) {
+      if (anchor) {
+        const interval = buildInterval(anchor, current, current.odometer! - anchor.odometer!, volume, "full_tank");
+        if (interval) {
+          intervals.length = anchorStart;
+          if (mixed) {
+            interval.station = undefined;
+            interval.fuelGrade = undefined;
+          }
+          intervals.push(interval);
+        }
+      }
+      anchor = current;
+      anchorStart = intervals.length;
+      volume = 0;
+      mixed = false;
+    } else if (anchor && (anchor.station.trim() !== current.station.trim() || anchor.fuelGrade !== current.fuelGrade)) {
+      mixed = true;
+    }
+    previous = current;
   }
 
-  intervals.sort((a, b) => a.toDate.localeCompare(b.toDate) || a.distance - b.distance);
   const totalDistance = intervals.reduce((sum, interval) => sum + interval.distance, 0);
   const totalConsumed = intervals.reduce((sum, interval) => sum + interval.consumed, 0);
   const average = totalDistance > 0 ? (totalConsumed / totalDistance) * 100 : 0;
@@ -124,7 +123,7 @@ export function calculateConsumption(vehicle: Vehicle, fuelRecords: FuelRecord[]
     totalDistance,
     confidence: confidenceFor(intervals.length, totalDistance),
     unit,
-    hint: intervals.length > 0 ? undefined : explainMissingConsumption(vehicle, ordered, capacity),
+    hint: intervals.length > 0 ? undefined : explainMissingConsumption(vehicle, ordered.filter(hasOdometer), capacity),
   };
 }
 
@@ -135,7 +134,7 @@ function buildInterval(
   consumed: number,
   method: ConsumptionMethod,
 ): ConsumptionInterval | null {
-  if (distance <= 0 || consumed <= 0) return null;
+  if (!Number.isFinite(distance) || !Number.isFinite(consumed) || distance <= 0 || consumed <= 0) return null;
   const per100km = (consumed / distance) * 100;
   if (per100km < MIN_PER_100KM || per100km > MAX_PER_100KM) return null;
 
@@ -168,7 +167,7 @@ function explainMissingConsumption(vehicle: Vehicle, ordered: FuelRecord[], capa
   if (hasLevels && !capacity) {
     return vehicle.energyType === "纯电" ? "填写电池容量后即可按电量估算能耗。" : "填写油箱容量后即可按油表刻度估算油耗。";
   }
-  if (fullTankCount < 2) return "记录油表刻度，或连续两次勾选“加满”，即可计算真实油耗。";
+  if (fullTankCount < 2) return "请记录相邻两次的加注后、加注前刻度，或记录两个加满点。";
   return "现有记录的里程或油量不合理，暂时无法估算。";
 }
 

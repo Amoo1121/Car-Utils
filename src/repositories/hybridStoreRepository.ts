@@ -1,148 +1,191 @@
 import { STORAGE_KEY, mergeStores, normalizeStore, type Store } from "../shared/carData";
-import { StoreVersionConflictError, createHttpStoreRepository } from "./httpStoreRepository";
+import { hasNewerEntities } from "../domain/store/merge";
+import {
+  AccountChangedError,
+  HttpStoreRepository,
+  StoreVersionConflictError,
+  createHttpStoreRepository,
+} from "./httpStoreRepository";
 import { createLocalStorageStoreRepository } from "./localStorageStoreRepository";
 import type {
   LegacyStoreRepository,
-  LegacyStoreSnapshot,
   PersistenceStatus,
   PersistenceStatusListener,
   PersistenceStatusSnapshot,
   RemoteStoreSnapshot,
   RemoteStoreRepository,
+  StoreLoadResult,
   StoreRepository,
 } from "./storeRepository";
 
 export class HybridStoreRepository implements StoreRepository {
-  private saveQueue = Promise.resolve();
+  private queue = Promise.resolve();
   private persistenceStatus: PersistenceStatusSnapshot | null = null;
-  private readonly persistenceStatusListeners = new Set<PersistenceStatusListener>();
-  private latestSaveSequence = 0;
-  private remoteVersion: number | null | undefined;
-  private remoteUpdatedAt: number | undefined;
+  private readonly listeners = new Set<PersistenceStatusListener>();
+  private revision = 0;
+  private remote?: RemoteStoreSnapshot | null;
+  private unsaved?: Store;
 
   constructor(
     private readonly remoteRepository: RemoteStoreRepository,
     private readonly legacyRepository: LegacyStoreRepository,
   ) {}
 
-  async load() {
+  // Reads must share the write queue: a late GET cannot roll the revision back.
+  private enqueue<T>(operation: () => Promise<T>) {
+    const result = this.queue.then(operation);
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  load() {
+    const revision = this.revision;
+    return this.enqueue(() => this.read(revision));
+  }
+
+  private async read(revision: number): Promise<StoreLoadResult> {
+    let recovery = this.unsaved;
     try {
-      const remoteSnapshot = await this.remoteRepository.getStore();
-      const legacySnapshot = this.legacyRepository.loadLegacyStoreSnapshot();
-      if (remoteSnapshot) {
-        this.rememberRemoteSnapshot(remoteSnapshot);
-        if (legacySnapshot && shouldPreferLegacySnapshot(legacySnapshot, remoteSnapshot)) {
-          this.setPersistenceStatus("backend_empty_importing_legacy");
-          const savedSnapshot = await this.putWithKnownVersion(legacySnapshot.store);
-          this.rememberRemoteSnapshot(savedSnapshot);
-          this.legacyRepository.saveLegacyStore(savedSnapshot.store, {
-            savedAt: savedSnapshot.updatedAt,
-          });
-          const persistenceStatus = this.setPersistenceStatus("backend_persisted");
-          return {
-            store: savedSnapshot.store,
-            source: "legacy" as const,
-            remoteAvailable: true,
-            migratedFromLegacy: true,
-            persistenceStatus,
-          };
-        }
-
-        this.legacyRepository.saveLegacyStore(remoteSnapshot.store, {
-          savedAt: remoteSnapshot.updatedAt,
-        });
-        const persistenceStatus = this.setPersistenceStatus("backend_connected");
-        return {
-          store: normalizeStore(remoteSnapshot.store),
-          source: "remote" as const,
-          remoteAvailable: true,
-          migratedFromLegacy: false,
-          persistenceStatus,
-        };
+      const remote = await this.remoteRepository.getStore();
+      this.remote = remote;
+      const backup = this.legacyRepository.loadLegacyStoreSnapshot();
+      // Old backups had only a timestamp; new backups explicitly record pending writes.
+      if (
+        backup &&
+        (!remote ||
+          backup.pending ||
+          (backup.pending == null &&
+            backup.savedAt != null &&
+            (hasNewerEntities(backup.store, remote.store) || (backup.savedAt ?? 0) > (remote.updatedAt ?? Infinity))))
+      ) {
+        recovery = combine(recovery, normalizeStore(backup.store));
       }
-
-      this.remoteVersion = null;
-      this.remoteUpdatedAt = undefined;
-      if (legacySnapshot) {
-        const normalizedStore = normalizeStore(legacySnapshot.store);
-        this.setPersistenceStatus("backend_empty_importing_legacy");
-        const savedSnapshot = await this.putWithKnownVersion(normalizedStore);
-        this.rememberRemoteSnapshot(savedSnapshot);
-        this.legacyRepository.saveLegacyStore(savedSnapshot.store, {
-          savedAt: savedSnapshot.updatedAt,
-        });
-        const persistenceStatus = this.setPersistenceStatus("backend_persisted");
+      if (recovery && revision === this.revision) {
+        recovery = combine(recovery, remote?.store);
+        this.unsaved = recovery;
+        this.status("backend_empty_importing_legacy");
+        const saved = await this.write(recovery);
+        this.acknowledge(saved, revision);
         return {
-          store: savedSnapshot.store,
-          source: "legacy" as const,
+          store: saved.store,
+          source: "legacy",
           remoteAvailable: true,
           migratedFromLegacy: true,
-          persistenceStatus,
+          persistenceStatus: this.persistenceStatus!,
         };
       }
-
-      const persistenceStatus = this.setPersistenceStatus("backend_connected");
+      if (revision === this.revision) {
+        const backedUp = !remote || this.backup(remote.store, false, remote.updatedAt);
+        this.status(backedUp ? "backend_connected" : "backup_unavailable");
+      }
       return {
-        store: normalizeStore(undefined),
-        source: "empty" as const,
+        store: remote?.store ?? normalizeStore(undefined),
+        source: remote ? "remote" : "empty",
         remoteAvailable: true,
         migratedFromLegacy: false,
-        persistenceStatus,
+        persistenceStatus: this.persistenceStatus!,
       };
-    } catch (error) {
-      const normalizedError = normalizeError(error);
-      console.warn("Local API is unavailable. Falling back to legacy localStorage store.", normalizedError);
-
-      const legacyStore = this.legacyRepository.loadLegacyStore();
-      const persistenceStatus = this.setPersistenceStatus("backend_unavailable_using_local_backup", normalizedError);
+    } catch (reason) {
+      const error = asError(reason);
+      console.warn("Could not reconcile local ledger.", error);
+      const backup = this.legacyRepository.loadLegacyStore();
+      const store = recovery ?? backup;
+      if (revision === this.revision) {
+        this.status(
+          recovery && !this.backup(recovery, true)
+            ? "save_failed"
+            : error instanceof AccountChangedError
+              ? "session_changed"
+              : "backend_unavailable_using_local_backup",
+          error,
+        );
+      }
       return {
-        store: normalizeStore(legacyStore ?? undefined),
-        source: legacyStore ? ("legacy" as const) : ("empty" as const),
+        store: store ?? normalizeStore(undefined),
+        source: store ? "legacy" : "empty",
+        error,
         remoteAvailable: false,
         migratedFromLegacy: false,
-        persistenceStatus,
-        error: normalizedError,
+        persistenceStatus: this.persistenceStatus!,
       };
     }
   }
 
-  async save(store: Store) {
-    const normalizedStore = normalizeStore(store);
-    const saveSequence = this.latestSaveSequence + 1;
-    this.latestSaveSequence = saveSequence;
-    this.legacyRepository.saveLegacyStore(normalizedStore);
+  save(value: Store) {
+    const revision = ++this.revision;
+    const backup = this.legacyRepository.loadLegacyStoreSnapshot();
+    let next = normalizeStore(value);
+    if (backup?.pending) next = combine(next, backup.store);
+    this.unsaved = next;
+    this.backup(next, true);
+    this.status("saving");
 
-    this.saveQueue = this.saveQueue
-      .catch(() => undefined)
-      .then(() => this.persist(normalizedStore, saveSequence));
-
-    await this.saveQueue;
+    return this.enqueue(async () => {
+      try {
+        // Another tab's entities from a previous conflict may not yet be visible to the editor.
+        if (this.remote === undefined) this.remote = await this.remoteRepository.getStore();
+        next = combine(next, this.remote?.store);
+        const saved = await this.write(next);
+        this.acknowledge(saved, revision);
+        return revision === this.revision && hasNewerEntities(saved.store, value) ? saved.store : undefined;
+      } catch (reason) {
+        const error = asError(reason);
+        console.warn("Could not save ledger.", error);
+        if (revision === this.revision) {
+          this.unsaved = next;
+          const backedUp = this.backup(next, true);
+          this.status(
+            !backedUp
+              ? "save_failed"
+              : error instanceof AccountChangedError
+                ? "session_changed"
+                : "save_failed_local_backup_only",
+            error,
+          );
+        }
+        return undefined;
+      }
+    });
   }
 
   async replace(store: Store) {
     await this.save(store);
   }
 
-  private async persist(normalizedStore: Store, saveSequence: number) {
-    const store = normalizeStore(normalizedStore);
-
+  private backup(store: Store, pending: boolean, savedAt?: number) {
     try {
-      const savedSnapshot = await this.putWithKnownVersion(store);
-      this.rememberRemoteSnapshot(savedSnapshot);
-      if (this.isLatestSave(saveSequence)) {
-        this.legacyRepository.saveLegacyStore(savedSnapshot.store, {
-          savedAt: savedSnapshot.updatedAt,
-        });
-        this.setPersistenceStatus("backend_persisted");
+      const shared = this.legacyRepository.loadLegacyStoreSnapshot();
+      if (shared?.pending && hasNewerEntities(shared.store, store)) {
+        store = mergeStores(store, shared.store);
+        pending = true;
       }
+      this.legacyRepository.saveLegacyStore(store, { savedAt, pending });
+      return true;
     } catch (error) {
-      const normalizedError = normalizeError(error);
-      console.warn("Failed to save store to local API. Keeping legacy localStorage backup.", normalizedError);
-      if (this.isLatestSave(saveSequence)) {
-        this.legacyRepository.saveLegacyStore(store);
-        this.setPersistenceStatus("save_failed_local_backup_only", normalizedError);
-      }
+      console.warn("Cannot update browser backup.", error);
+      return false;
     }
+  }
+
+  private async write(store: Store): Promise<RemoteStoreSnapshot> {
+    try {
+      return await this.remoteRepository.putStore(store, { expectedVersion: this.remote?.version ?? null });
+    } catch (error) {
+      if (!(error instanceof StoreVersionConflictError) || !error.remoteSnapshot) throw error;
+      this.remote = error.remoteSnapshot;
+      const merged = mergeStores(this.remote.store, store);
+      return this.remoteRepository.putStore(merged, { expectedVersion: this.remote.version });
+    }
+  }
+
+  private acknowledge(snapshot: RemoteStoreSnapshot, revision: number) {
+    this.remote = snapshot;
+    if (revision !== this.revision) return;
+    this.unsaved = undefined;
+    this.status(this.backup(snapshot.store, false, snapshot.updatedAt) ? "backend_persisted" : "backup_unavailable");
   }
 
   getPersistenceStatus() {
@@ -150,64 +193,22 @@ export class HybridStoreRepository implements StoreRepository {
   }
 
   subscribePersistenceStatus(listener: PersistenceStatusListener) {
-    this.persistenceStatusListeners.add(listener);
+    this.listeners.add(listener);
     if (this.persistenceStatus) listener(this.persistenceStatus);
-
     return () => {
-      this.persistenceStatusListeners.delete(listener);
+      this.listeners.delete(listener);
     };
   }
 
-  private setPersistenceStatus(status: PersistenceStatus, error?: Error) {
-    const snapshot: PersistenceStatusSnapshot = {
-      status,
-      updatedAt: Date.now(),
-      error,
-    };
-
-    this.persistenceStatus = snapshot;
-    this.persistenceStatusListeners.forEach((listener) => listener(snapshot));
-    return snapshot;
+  private status(status: PersistenceStatus, error?: Error) {
+    this.persistenceStatus = { status, updatedAt: Date.now(), error };
+    this.listeners.forEach((listener) => listener(this.persistenceStatus!));
   }
+}
 
-  private async putWithKnownVersion(store: Store): Promise<RemoteStoreSnapshot> {
-    let storeToSave = store;
-    if (this.remoteVersion === undefined) {
-      const remoteSnapshot = await this.remoteRepository.getStore();
-      if (remoteSnapshot) {
-        this.rememberRemoteSnapshot(remoteSnapshot);
-        storeToSave = mergeStores(remoteSnapshot.store, storeToSave);
-      } else {
-        this.remoteVersion = null;
-        this.remoteUpdatedAt = undefined;
-      }
-    }
-
-    try {
-      return await this.remoteRepository.putStore(storeToSave, {
-        expectedVersion: this.remoteVersion,
-      });
-    } catch (error) {
-      if (error instanceof StoreVersionConflictError && error.remoteSnapshot) {
-        this.rememberRemoteSnapshot(error.remoteSnapshot);
-        const mergedStore = mergeStores(error.remoteSnapshot.store, storeToSave);
-        return this.remoteRepository.putStore(mergedStore, {
-          expectedVersion: error.remoteSnapshot.version,
-        });
-      }
-
-      throw error;
-    }
-  }
-
-  private rememberRemoteSnapshot(snapshot: RemoteStoreSnapshot) {
-    this.remoteVersion = snapshot.version;
-    this.remoteUpdatedAt = snapshot.updatedAt;
-  }
-
-  private isLatestSave(saveSequence: number) {
-    return saveSequence === this.latestSaveSequence;
-  }
+function combine(local: Store | undefined, incoming: Store | undefined): Store {
+  if (!local) return incoming!;
+  return incoming && hasNewerEntities(incoming, local) ? mergeStores(local, incoming) : local;
 }
 
 export function createHybridStoreRepository(
@@ -217,24 +218,13 @@ export function createHybridStoreRepository(
   return new HybridStoreRepository(remoteRepository, legacyRepository);
 }
 
-export const storeRepository = createHybridStoreRepository();
-
 export function createAuthenticatedStoreRepository(userId: string) {
-  const scopedStorageKey = `${STORAGE_KEY}:auth:${encodeURIComponent(userId)}`;
   return createHybridStoreRepository(
-    createHttpStoreRepository(),
-    createLocalStorageStoreRepository(undefined, scopedStorageKey),
+    new HttpStoreRepository(undefined, fetch, userId),
+    createLocalStorageStoreRepository(undefined, `${STORAGE_KEY}:auth:${encodeURIComponent(userId)}`),
   );
 }
 
-function normalizeError(error: unknown) {
+function asError(error: unknown) {
   return error instanceof Error ? error : new Error(String(error || "Unknown store repository error"));
-}
-
-function shouldPreferLegacySnapshot(legacySnapshot: LegacyStoreSnapshot, remoteSnapshot: RemoteStoreSnapshot) {
-  return (
-    typeof legacySnapshot?.savedAt === "number" &&
-    typeof remoteSnapshot.updatedAt === "number" &&
-    legacySnapshot.savedAt > remoteSnapshot.updatedAt
-  );
 }

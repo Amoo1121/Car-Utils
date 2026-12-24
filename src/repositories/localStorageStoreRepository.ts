@@ -1,10 +1,12 @@
-import { STORAGE_KEY, normalizeStore, type Store } from "../shared/carData";
+import { STORAGE_KEY, type Store } from "../shared/carData";
+import { migrateData, validateImportShape } from "../domain/store/migration";
 import type { LegacyStoreRepository, SaveLegacyStoreOptions } from "./storeRepository";
 
-type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
 export class LocalStorageStoreRepository implements LegacyStoreRepository {
   private readonly metadataKey: string;
+  private unreadable = false;
 
   constructor(
     private readonly storage: StorageLike | null = getBrowserLocalStorage(),
@@ -19,46 +21,59 @@ export class LocalStorageStoreRepository implements LegacyStoreRepository {
 
   loadLegacyStoreSnapshot() {
     if (!this.storage) return null;
-
-    const raw = this.storage.getItem(this.storageKey);
-    if (!raw) return null;
-
     try {
-      const store = normalizeStore(JSON.parse(raw));
-      this.storage.setItem(this.storageKey, JSON.stringify(store));
-      return {
-        store,
-        savedAt: this.loadLegacyStoreSavedAt(),
-      };
+      const raw = this.storage.getItem(this.storageKey);
+      if (!raw) return null;
+      const value = JSON.parse(raw);
+      validateImportShape(value);
+      if (!Array.isArray(value.users)) throw new Error("浏览器备份缺少账户列表");
+      // Undated pre-auth rows must not overwrite newer edits or tombstones on sign-in.
+      const store = migrateData(value, this.storageKey === STORAGE_KEY ? 1 : Date.now());
+      this.unreadable = false;
+      return { store, ...this.readMetadata() };
     } catch (error) {
-      console.warn("Failed to read legacy Car Utils localStorage store.", error);
-      this.storage.removeItem(this.storageKey);
-      this.storage.removeItem(this.metadataKey);
+      this.unreadable = true;
+      console.warn("Cannot read browser backup; preserving the original.", error);
       return null;
     }
   }
 
-  saveLegacyStore(store: Store, options: SaveLegacyStoreOptions = {}) {
-    if (!this.storage) return;
-    this.storage.setItem(this.storageKey, JSON.stringify(normalizeStore(store)));
-    this.storage.setItem(
-      this.metadataKey,
-      JSON.stringify({
-        savedAt: options.savedAt ?? Date.now(),
-      }),
-    );
+  loadPreAuthBackup(userId: string, empty: boolean) {
+    const key = this.storageKey + ":claimed:" + encodeURIComponent(userId);
+    const store = this.loadLegacyStore();
+    if (!store || (!empty && this.storage?.getItem(key))) return null;
+    return {
+      store,
+      markImported: () => {
+        try {
+          this.storage?.setItem(key, "1");
+        } catch (error) {
+          console.warn("Could not mark legacy import complete.", error);
+        }
+      },
+    };
   }
 
-  private loadLegacyStoreSavedAt() {
-    if (!this.storage) return undefined;
+  saveLegacyStore(store: Store, options: SaveLegacyStoreOptions = {}) {
+    if (!this.storage || this.unreadable) throw new Error("浏览器备份不可写");
+    const metadata = JSON.stringify({ savedAt: options.savedAt ?? Date.now(), pending: options.pending ?? true });
+    // An interrupted write must err on the side of replaying, never acknowledging early.
+    if (options.pending !== false) this.storage.setItem(this.metadataKey, metadata);
+    this.storage.setItem(this.storageKey, JSON.stringify(store));
+    if (options.pending === false) this.storage.setItem(this.metadataKey, metadata);
+  }
 
+  private readMetadata() {
     try {
-      const raw = this.storage.getItem(this.metadataKey);
-      if (!raw) return undefined;
-      const parsed = JSON.parse(raw) as { savedAt?: unknown };
-      return typeof parsed.savedAt === "number" && Number.isFinite(parsed.savedAt) ? parsed.savedAt : undefined;
+      const raw = this.storage?.getItem(this.metadataKey);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return {
+        savedAt: Number.isFinite(parsed.savedAt) ? parsed.savedAt as number : undefined,
+        pending: typeof parsed.pending === "boolean" ? parsed.pending : undefined,
+      };
     } catch {
-      return undefined;
+      return { pending: true };
     }
   }
 }
@@ -68,6 +83,9 @@ export function createLocalStorageStoreRepository(storage?: StorageLike | null, 
 }
 
 function getBrowserLocalStorage() {
-  if (typeof localStorage === "undefined") return null;
-  return localStorage;
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
 }

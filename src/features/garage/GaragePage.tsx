@@ -1,6 +1,6 @@
 import { Car, Check, Droplets, ExternalLink, PackagePlus, Plus, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
-import { calculateWashProductInventory } from "../../domain/analytics/washAnalytics";
+import { calculateWashProductInventory, indexWashUsage } from "../../domain/analytics/washAnalytics";
 import { getWashProductPreset } from "../../domain/wash/washProductCatalog";
 import { filterActive, filterDeleted, recordCost } from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
@@ -127,6 +127,7 @@ function Supplies() {
   const products = filterActive(washProducts);
   const deleted = filterDeleted(washProducts);
   const userWash = useMemo(() => store.washRecords.filter((record) => record.userId === user.id), [store.washRecords, user.id]);
+  const usage = useMemo(() => indexWashUsage(userWash), [userWash]);
   const categories = [...new Set(products.map((product) => product.category))].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const visible = category === "all" ? products : products.filter((product) => product.category === category);
 
@@ -156,7 +157,7 @@ function Supplies() {
           {visible.map((product) => {
             const preset = getWashProductPreset(product.presetId);
             const image = preset?.imageUrl ?? product.imageUrl;
-            const stock = calculateWashProductInventory(product, userWash);
+            const stock = calculateWashProductInventory(product, usage);
             const ratio = stock.purchased > 0 ? stock.remaining / stock.purchased : 0;
             const latest = product.purchases.at(-1);
             const source = product.sourceUrl ?? preset?.sourceUrl;

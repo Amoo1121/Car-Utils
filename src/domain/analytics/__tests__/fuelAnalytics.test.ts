@@ -39,7 +39,7 @@ describe("fuelAnalytics", () => {
   it("returns one trend point for a single record", () => {
     const insights = calculateFuelInsights(vehicle, [createFuelRecord({ id: "fuel_1", date: "2026-01-02" })]);
 
-    expect(insights.pricePoints).toEqual([{ label: "1/2", value: 8 }]);
+    expect(insights.pricePoints).toEqual([{ label: "1/2", value: 8, detail: "中石化" }]);
     expect(insights.costPoints).toEqual([{ label: "1/2", value: 160 }]);
   });
 
@@ -71,7 +71,7 @@ describe("fuelAnalytics", () => {
       station: "中石化",
       recordCount: 2,
       totalVolume: 50,
-      avgUnitPrice: 7.75,
+      avgUnitPrice: 7.8, // (150 + 240) / (20 + 30), not the average of two receipts
     });
   });
 

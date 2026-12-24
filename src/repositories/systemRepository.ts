@@ -2,7 +2,7 @@ export type SystemInfo = {
   version: string;
   runtime: "native" | "docker" | "dev";
   startedAt: number;
-  databasePath: string;
+  databasePath: string | null;
   backupDirectory: string | null;
   backups: { name: string; size: number; createdAt: number }[];
   lanUrls: string[];

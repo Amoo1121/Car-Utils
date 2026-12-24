@@ -14,8 +14,17 @@ type AuthBody = { email?: string; displayName?: string; password?: string };
 type ProfileBody = { email?: string; displayName?: string; currentPassword?: string };
 type PasswordBody = { currentPassword?: string; newPassword?: string };
 
+export function isLocalSetup(request: FastifyRequest) {
+  // Compose proxies requests via nginx. Only a loopback-only publication is local.
+  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip) ||
+    (process.env.CAR_UTILS_RUNTIME === "docker" && process.env.CAR_UTILS_PUBLIC_HOST === "127.0.0.1");
+}
+
 export function registerAuthRoutes(app: FastifyInstance, repository: SQLiteAuthRepository) {
   app.post<{ Body: AuthBody }>("/api/auth/register", async (request, reply) => {
+    if (!isLocalSetup(request)) {
+      return reply.code(403).send({ error: "LOCAL_ONLY", message: "请在运行 Car Utils 的主机上注册，再从其他设备登录。" });
+    }
     try {
       const user = await repository.createUser({
         email: request.body?.email ?? "",
@@ -31,6 +40,10 @@ export function registerAuthRoutes(app: FastifyInstance, repository: SQLiteAuthR
   });
 
   app.post<{ Body: AuthBody }>("/api/auth/login", async (request, reply) => {
+    if (typeof request.body?.email !== "string" || request.body.email.length > 254 ||
+        typeof request.body.password !== "string" || request.body.password.length > 128) {
+      return reply.code(400).send({ error: "AUTH_VALIDATION", message: "请输入有效的邮箱和密码。" });
+    }
     const key = `${request.ip}:${String(request.body?.email ?? "").trim().toLowerCase()}`;
     if (isRateLimited(key)) {
       return reply.code(429).send({ error: "LOGIN_RATE_LIMITED", message: "登录尝试过多，请 15 分钟后再试。" });
@@ -183,6 +196,11 @@ function isRateLimited(key: string) {
 }
 
 function recordFailedLogin(key: string) {
+  if (failedLogins.size >= 2000) {
+    const now = Date.now();
+    for (const [id, entry] of failedLogins) if (entry.resetAt <= now) failedLogins.delete(id);
+    if (failedLogins.size >= 2000) failedLogins.delete(failedLogins.keys().next().value!);
+  }
   const current = failedLogins.get(key);
   failedLogins.set(key, {
     count: (current?.count ?? 0) + 1,

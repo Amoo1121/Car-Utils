@@ -108,10 +108,11 @@ export class AuthRepository {
     return fetcher(this.resolveUrl(path), {
       ...init,
       credentials: "include",
+      signal: AbortSignal.timeout(15_000),
       cache: "no-store",
       headers: {
         Accept: "application/json",
-        "Content-Type": "application/json",
+        ...(init.body != null ? { "Content-Type": "application/json" } : {}),
         ...init.headers,
       },
     });

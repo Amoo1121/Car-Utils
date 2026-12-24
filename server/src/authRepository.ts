@@ -195,13 +195,13 @@ export class SQLiteAuthRepository {
 }
 
 export function validatePassword(password: string) {
-  if (password.length < 8 || password.length > 128) {
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
     throw new AuthValidationError("密码长度需要在 8 到 128 个字符之间。");
   }
 }
 
 function normalizeAndValidateEmail(value: string) {
-  const email = value.trim().toLowerCase();
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new AuthValidationError("请输入有效邮箱地址。");
   }
@@ -209,7 +209,7 @@ function normalizeAndValidateEmail(value: string) {
 }
 
 function normalizeDisplayName(value: string, email: string) {
-  const displayName = value.trim() || email.split("@")[0] || "车主";
+  const displayName = (typeof value === "string" && value.trim()) || email.split("@")[0] || "车主";
   if (displayName.length > 60) throw new AuthValidationError("用户名不能超过 60 个字符。");
   return displayName;
 }

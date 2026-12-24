@@ -67,10 +67,10 @@ test("GET /api/product-lookup returns reviewable metadata candidates", async (t)
   });
   t.after(async () => app.close());
 
-  const response = await app.inject({
-    method: "GET",
-    url: "/api/product-lookup?query=Fireball%20Glass",
-  });
+  const url = "/api/product-lookup?query=Fireball%20Glass";
+  assert.equal((await app.inject({ method: "GET", url })).statusCode, 401);
+  const { cookie } = await registerTestUser(app);
+  const response = await app.inject({ method: "GET", url, headers: { cookie } });
 
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json(), {
@@ -93,7 +93,8 @@ test("GET /api/product-lookup validates the query", async (t) => {
   const app = createServer({ databasePath, logger: false, productLookup: async () => [] });
   t.after(async () => app.close());
 
-  const response = await app.inject({ method: "GET", url: "/api/product-lookup?query=x" });
+  const { cookie } = await registerTestUser(app);
+  const response = await app.inject({ method: "GET", url: "/api/product-lookup?query=x", headers: { cookie } });
 
   assert.equal(response.statusCode, 400);
   assert.equal(response.json().error, "INVALID_PRODUCT_QUERY");
@@ -157,6 +158,7 @@ test("registering with a legacy email claims only that user's existing Store dat
     washProducts: [{ id: "owner_product", userId: "legacy_owner" }],
     expenseRecords: [{ id: "owner_expense", userId: "legacy_owner", vehicleId: "owner_car" }],
     currentUserId: "legacy_other",
+    syncState: { pendingChanges: [{ userId: "legacy_other" }] },
   };
   const database = openDatabase(databasePath);
   database
@@ -170,6 +172,10 @@ test("registering with a legacy email claims only that user's existing Store dat
   const app = createServer({ databasePath, logger: false });
   t.after(async () => app.close());
   const registration = await registerTestUser(app, " owner@example.com ", "New Owner");
+  const fromLan = await app.inject({
+    method: "GET", url: "/api/store", remoteAddress: "192.168.1.2", headers: { cookie: registration.cookie },
+  });
+  assert.equal(fromLan.statusCode, 403);
   const response = await app.inject({
     method: "GET",
     url: "/api/store",
@@ -178,6 +184,7 @@ test("registering with a legacy email claims only that user's existing Store dat
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.json().currentUserId, "legacy_owner");
+  assert.equal(response.json().syncState, undefined);
   assert.deepEqual(response.json().users.map((user: { id: string }) => user.id), ["legacy_owner"]);
   assert.deepEqual(
     response.json().vehicles.map((vehicle: { id: string }) => vehicle.id),
@@ -288,6 +295,23 @@ test("registered users have isolated Store payloads", async (t) => {
   assert.deepEqual(secondResponse.json(), secondStore);
 });
 
+test("a stale account tab cannot read or modify the new session's records", async (t) => {
+  const { directory, databasePath } = createTempDatabasePath();
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const app = createServer({ databasePath, logger: false });
+  t.after(async () => app.close());
+  const owner = await registerTestUser(app);
+  const { cookie } = await registerTestUser(app, "driver@example.com");
+  const headers = { cookie, "x-car-utils-account": owner.response.json().user.id };
+  const url = "/api/store";
+  assert.equal((await app.inject({ method: "GET", url, headers })).statusCode, 412);
+  assert.equal((await app.inject({ method: "PUT", url, headers, payload: {} })).statusCode, 412);
+  assert.equal((await app.inject({ method: "GET", url, headers: { cookie } })).statusCode, 404);
+  assert.equal((await app.inject({ method: "POST", url: "/api/system/backups", headers: { cookie } })).statusCode, 403);
+  const info = await app.inject({ method: "GET", url: "/api/system", headers: { cookie } });
+  assert.equal(info.json().databasePath, null);
+});
+
 test("PUT /api/store then GET /api/store reads back the store", async (t) => {
   const { directory, databasePath } = createTempDatabasePath();
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -394,6 +418,8 @@ test("PUT /api/store rejects stale If-Match writes without overwriting the curre
   assert.equal(firstResponse.statusCode, 200);
   assert.equal(secondResponse.statusCode, 200);
   assert.equal(secondResponse.headers["x-car-utils-store-version"], "2");
+  const unsafe = await app.inject({ method: "PUT", url: "/api/store", headers: { cookie }, payload: staleStore });
+  assert.equal(unsafe.statusCode, 428);
   assert.equal(conflictResponse.statusCode, 409);
   assert.equal(conflictResponse.json().error, "STORE_VERSION_CONFLICT");
   assert.equal(conflictResponse.headers["x-car-utils-store-version"], "2");

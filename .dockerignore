@@ -5,4 +5,9 @@ server/dist
 .git
 .idea
 .env
+.env.*
+**/*.sqlite*
+**/data/
+**/backups/
+.playwright-cli
 *.tsbuildinfo

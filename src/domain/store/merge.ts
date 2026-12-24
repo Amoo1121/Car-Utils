@@ -3,6 +3,16 @@ import { createEmptyStore, normalizeStore } from "./migration";
 import type { BaseEntity, Store } from "./types";
 import { getEntityTime, getOrCreateDeviceId } from "./utils";
 
+export const collections = ["users", "vehicles", "fuelRecords", "washRecords", "washProducts", "expenseRecords"] as const;
+
+/** A missing entity counts as a change, including a deletion tombstone. */
+export function hasNewerEntities(candidate: Store, base: Store) {
+  return collections.some((key) => {
+    const known = new Map(base[key].map((item) => [item.id, getEntityTime(item)] as const));
+    return candidate[key].some((item) => !known.has(item.id) || getEntityTime(item) > known.get(item.id)!);
+  });
+}
+
 export function mergeStores(localStore: Store, incomingStore: Store): Store {
   const local = normalizeStore(localStore);
   const incoming = normalizeStore(incomingStore);

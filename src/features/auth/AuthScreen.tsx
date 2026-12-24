@@ -1,4 +1,4 @@
-import { BellRing, Gauge, LockKeyhole, ShieldCheck } from "lucide-react";
+import { LockKeyhole } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import type { AuthCredentials } from "../../repositories/authRepository";
 import { BrandMark } from "../../ui/BrandMark";
@@ -46,15 +46,6 @@ export function AuthScreen({
 
   return (
     <main className="auth-screen">
-      <section className="auth-showcase" aria-hidden="true">
-        <BrandMark size={64} />
-        <h1>你的车，一本账就够了</h1>
-        <ul>
-          <li><Gauge size={18} /> 真实油耗、每公里成本自动算</li>
-          <li><BellRing size={18} /> 保养、保险、年检到期提前提醒</li>
-          <li><ShieldCheck size={18} /> 数据只存在你自己的电脑上</li>
-        </ul>
-      </section>
       <section className="auth-panel">
         <div className="auth-brand">
           <BrandMark size={40} />
@@ -98,7 +89,7 @@ export function AuthScreen({
           </button>
         </form>
         <p className="auth-note">
-          {mode === "register" ? "使用旧版本的相同邮箱注册，会自动认领原来的数据。首个注册的账户为管理员。" : "登录状态保持 30 天。"}
+          {mode === "register" ? "首次注册请在本机操作。首个账户为管理员。" : "使用这台服务器上的车务账户登录。"}
         </p>
       </section>
     </main>

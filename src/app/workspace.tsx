@@ -201,7 +201,7 @@ export function WorkspaceProvider({
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       const typing = target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-      if (typing || event.metaKey || event.ctrlKey || event.altKey || editor || !vehicle) return;
+      if (typing || event.metaKey || event.ctrlKey || event.altKey || editor || !vehicle || document.querySelector(".palette-layer")) return;
       const map: Record<string, EditorRequest> = {
         n: { kind: "quick" },
         f: { kind: "fuel" },

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeStore, type Store } from "../../shared/carData";
 import { HybridStoreRepository } from "../hybridStoreRepository";
-import { StoreVersionConflictError } from "../httpStoreRepository";
+import { HttpStoreRepository, StoreVersionConflictError } from "../httpStoreRepository";
+import { LocalStorageStoreRepository } from "../localStorageStoreRepository";
 import type {
   LegacyStoreRepository,
   PutStoreOptions,
@@ -125,6 +126,66 @@ class DeferredRemoteRepository implements RemoteStoreRepository {
 }
 
 describe("HybridStoreRepository", () => {
+  it("recovers pending edits despite clock skew and keeps newer remote tombstones", async () => {
+    const storage = new Map<string, string>();
+    const backup = new LocalStorageStoreRepository({
+      getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
+    });
+    const user = { id: "u", email: "test@example.com" };
+    const vehicle = { id: "car", userId: "u", updatedAt: 1 };
+    backup.saveLegacyStore(normalizeStore({
+      users: [user], vehicles: [vehicle, { ...vehicle, id: "offline" }],
+    }), { savedAt: 10, pending: true });
+    const remote = new MemoryRemoteRepository(normalizeStore({
+      users: [user], vehicles: [{ ...vehicle, deletedAt: 45 }, { ...vehicle, id: "online" }],
+    }), false, { version: 2, updatedAt: 5000 });
+    const result = await new HybridStoreRepository(remote, backup).load();
+    expect(result.store.vehicles.map((v) => v.id).sort()).toEqual(["car", "offline", "online"]);
+    expect(remote.savedStore?.vehicles.find((v) => v.id === "car")?.deletedAt).toBe(45);
+    expect(backup.loadLegacyStoreSnapshot()?.pending).toBe(false);
+  });
+
+  it("distinguishes a full browser cache from failure of both storage paths", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const backup = new LocalStorageStoreRepository({ getItem: () => null, setItem: () => { throw Error("quota"); } });
+    const remote = new MemoryRemoteRepository(null);
+    const repository = new HybridStoreRepository(remote, backup);
+    const value = normalizeStore({ users: [{ id: "u" }] });
+    await repository.save(value);
+    expect(remote.savedStore).toEqual(value);
+    expect(repository.getPersistenceStatus()?.status).toBe("backup_unavailable");
+    vi.spyOn(remote, "putStore").mockRejectedValueOnce(Error("down"));
+    await repository.save(value);
+    expect(repository.getPersistenceStatus()?.status).toBe("save_failed");
+    await repository.load();
+    expect(repository.getPersistenceStatus()?.status).toBe("backup_unavailable");
+    expect(remote.version).toBe(2);
+  });
+
+  it("preserves corrupt backups and does not treat a wrong route as an empty ledger", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setItem = vi.fn();
+    const legacy = new LocalStorageStoreRepository({ getItem: () => "[]", setItem });
+    const repo = new HybridStoreRepository(new MemoryRemoteRepository(normalizeStore({})), legacy);
+    expect((await repo.load()).persistenceStatus.status).toBe("backup_unavailable");
+    expect(setItem).not.toHaveBeenCalled();
+    const http = new HttpStoreRepository("", async () => Response.json({ ok: true }), "u");
+    await expect(http.getStore()).rejects.toThrow(/不完整/);
+  });
+
+  it("does not replay an edit against a different signed-in account", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const remote = new HttpStoreRepository("", async (_, init) => {
+      expect(new Headers(init?.headers).get("X-Car-Utils-Account")).toBe("first");
+      return new Response(null, { status: 412 });
+    }, "first");
+    const backup = new MemoryLegacyRepository(null);
+    const repo = new HybridStoreRepository(remote, backup);
+    await repo.save(normalizeStore({ users: [{ id: "first" }] }));
+    expect(repo.getPersistenceStatus()?.status).toBe("session_changed");
+    expect(backup.savedStore?.users[0].id).toBe("first");
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -283,7 +344,11 @@ describe("HybridStoreRepository", () => {
 
     await repository.load();
     remoteRepository.setRemoteSnapshot(newerRemoteStore, { version: 2, updatedAt: 200 });
-    await repository.save(localStore);
+    // The next keystroke may still have the pre-conflict view of the ledger.
+    const first = repository.save(localStore);
+    const second = repository.save(localStore);
+    await Promise.all([first, second]);
+    expect(remoteRepository.version).toBe(4);
 
     expect(remoteRepository.savedStore?.users.map((user) => user.id).sort()).toEqual([
       "user_local",

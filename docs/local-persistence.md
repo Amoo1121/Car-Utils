@@ -1,226 +1,48 @@
-# Car Utils 本地持久化说明
+# 本机账本：保存、验证和故障处理
 
-> 2.0 起默认以原生进程运行，数据库位于 `~/Library/Application Support/Car Utils/`，不再依赖 Docker。启动与迁移以 [background-operation.md](background-operation.md) 为准；下文的认证、Store 隔离与 SQLite 表结构说明仍然适用，“启动方式”一节仅针对可选的 Docker 部署。
+## 如何确认数据在哪里
 
-本文档说明 Car Utils 的本地后端、密码认证与 SQLite 持久化方案。
+| 启动方式 | 默认地址 | 数据位置 |
+| --- | --- | --- |
+| macOS App / launchd | http://localhost:4173/ | `~/Library/Application Support/Car Utils/car-utils.sqlite` |
+| Vite 开发页 | http://localhost:5173/ | 没有独立数据库，代理到 `CAR_UTILS_API_PORT`，未设则使用 `CAR_UTILS_APP_PORT` 或 4173 |
+| 从项目根目录 `npm run serve` | http://localhost:4173/ | `./data/car-utils.sqlite`，可用进程变量 `CAR_UTILS_DB_PATH` 覆盖 |
+| Docker 桌面组合 | http://localhost:4173/ | 容器 `/app/data/car-utils.sqlite`，命名卷 `car-utils-sqlite`，API 默认映射到 127.0.0.1:3001 |
 
-## 为什么从 localStorage 迁移到 SQLite
-
-浏览器 `localStorage` 适合原型阶段，但不适合长期保存真实车辆账本数据：
-
-- 浏览器清理缓存、切换浏览器或隐私模式可能导致数据不可见。
-- 手机和电脑之间无法依赖同一份浏览器存储。
-- 后续要做本地后端、用户认证、实体表、导入合并和同步队列时，需要一个更稳定的持久化边界。
-
-车辆账本仍以完整 `Store` JSON payload 存入 SQLite，但现在按认证用户隔离。认证用户、会话和用户 Store 分表保存，不改变业务数据模型、JSON 导入导出格式和 CloudBase 加密同步格式。
-
-## 启动方式
-
-日常使用推荐双击项目根目录的：
-
-```text
-start-car-utils.command
-```
-
-它会启动 `car-utils-web` 和 `car-utils-server` 两个后台容器，并打开 `http://localhost:4173/`。关闭脚本产生的 Terminal 窗口不会停止服务。需要停止时双击 `stop-car-utils.command`。
-
-对应命令为：
+这些运行方式不应抢用同一端口。不要因为看到一个空账本就重新注册、清理浏览器或同步。先确认运行方式、地址和登录邮箱。Mac App 的数据库在项目目录外，退出浏览器或关闭终端不会删除它。
 
 ```bash
-npm run app:up
 npm run app:status
-npm run app:stop
+curl -fsS http://127.0.0.1:4173/api/health
+npm run car -- logs
 ```
 
-后台 Web 容器提供生产构建，并通过同源 `/api` 代理访问后端。详细说明见 [background-operation.md](background-operation.md)。
+健康接口的 `{"ok":true}` 只证明服务可用。登录后在「设置 → 数据与备份」核对记录数；管理员可以查看数据库路径和最近快照。未登录直接请求 `/api/store` 返回 401 是正常的。
 
-### 开发模式
-
-日常开发直接启动：
+可选：只读检查默认 Mac 数据库，输出完整性和账本数，不打印个人记录。
 
 ```bash
-npm run dev
+sqlite3 -readonly "$HOME/Library/Application Support/Car Utils/car-utils.sqlite" \
+  'PRAGMA integrity_check; SELECT count(*) AS ledgers FROM user_stores;'
 ```
 
-该命令会先构建并启动 Docker 后端，再启动 Vite。后端默认监听：
+若只有开发页报错，用终端打印的 Vite 地址访问 `/api/health`。检查项目 `.env` 是否遗留了 Docker 的 `CAR_UTILS_API_PORT=3001`。注释后重启 Vite。若常驻版路径或 API 路由不对，先核对服务端口，构建后用 `npm run app:restart`，再刷新页面。
 
-```text
-http://localhost:3001
-```
+## 保存链路
 
-需要让手机通过局域网访问时：
+1. 账户会话由后端验证。页面提交业务操作时先更新内存，立即尝试写当前账户的浏览器副本，并标记 `pending`。编辑表单中尚未提交的内容不属于已保存数据。
+2. 同一个仓库的 GET、PUT 串行。每次写入携带当前账户标识和预期版本。服务端依赖会话决定所有者，SQLite 单条 SQL 比对版本并写入。只有当前最新提交的响应能确认备份。
+3. 两个窗口发生 409 时，合并服务器返回的账本和本地修改，重试一次。后续提交也合入已知的服务器独有记录。若仍失败，显示未同步状态，保留可用副本。
+4. 正常读取优先使用服务器。新副本明确标记未完成时合并重放；只有历史格式才参考时间和实体版本。没有有效会话时不会直接打开旧账户的浏览器备份。服务中断时保持页面打开，已登录页面可手动重试；可见页面会在断连状态下约每 30 秒及网络恢复时重试。
+5. 「未同步」表示仅浏览器暂存；「无浏览器备份」表示后端可用但副本写入失败；「保存失败」表示两处都没写入，请保留窗口并立即导出 JSON。若会话切换，回到原账户处理未提交的副本。
 
-```bash
-npm run dev:lan
-```
+## 数据格式和接口
 
-Vite 开发服务器会把 `/api` 请求代理到 `http://localhost:3001`。
+- 数据库：`auth_users`、`auth_sessions`、`user_stores`，另保留旧 `app_store`。每个登录账户一个 JSON Store，记录仍按业务 id、userId、vehicleId 关联。旧 userId 可以不同于认证 ID。
+- `GET /api/store`：200 返回完整账本；404 且 `store: null` 表示未创建；其他 404 不当作空库。GET/PUT 成功返回 `X-Car-Utils-Store-Version` 和 `X-Car-Utils-Updated-At`。
+- `PUT /api/store`：创建发送 `If-None-Match: *`，更新发送 `If-Match: 版本号`。已有账本未带条件返回 428，版本冲突返回 409。新客户端通过 `X-Car-Utils-Account` 绑定预期账户，跨窗口切换返回 412。旧客户端缺此头时仍按会话认证。应用接口请求体上限 20 MiB，浏览器配额可能更小。
+- `GET /api/system` 需登录，数据库路径、快照目录和列表仅管理员可见。`POST /api/system/backups` 仅管理员可用。
+- 旧浏览器键 `car-utils-store-v1` 保留。新副本按 `:auth:<账户 ID>` 隔离。首次本机登录时按邮箱提取旧共享库的数据，匹配的旧浏览器记录也按归属合并。请用原来浏览器、同一地址与端口进行迁移。旧邮箱未做邮件验证，只能在可信主机操作。
+- JSON 导入先校验、预览，按当前账户过滤并映射归属。相同 ID 比较更新时间及删除时间，时间相同保留本地。软删除和恢复均保留实体。CSV 是筛选结果，不用于恢复。
 
-### 自定义端口
-
-在项目根目录复制环境变量示例：
-
-```bash
-cp .env.example .env
-```
-
-例如将前端改到 5180、Docker 暴露的 API 改到 3101：
-
-```env
-CAR_UTILS_WEB_PORT=5180
-CAR_UTILS_APP_PORT=4174
-CAR_UTILS_API_PORT=3101
-CAR_UTILS_API_INTERNAL_PORT=3001
-```
-
-修改后重新执行相应启动命令。Vite `/api` 代理、后台 Web 端口和 Docker API 端口映射都会读取配置。容器内部端口通常保持 3001 即可。
-
-只启动或修复后端容器：
-
-```bash
-npm run backend:up
-```
-
-容器配置了 `restart: unless-stopped`。Docker Desktop 或 Docker daemon 重启后，容器会自动恢复；手动执行 `npm run backend:stop` 后则保持停止，直到再次运行 `backend:up`。
-
-## API
-
-后端提供以下接口：
-
-```text
-GET /api/health
-POST /api/auth/register
-POST /api/auth/login
-GET /api/auth/session
-POST /api/auth/logout
-PATCH /api/auth/profile
-PUT /api/auth/password
-GET /api/admin/users
-PATCH /api/admin/users/:userId/status
-GET /api/store
-PUT /api/store
-GET /api/product-lookup?query=品牌%20产品名称
-```
-
-除健康检查、注册、登录和耗材公开资料查询外，账户与 Store 接口都需要有效的 HttpOnly 会话 Cookie。密码以 scrypt 加盐哈希保存，数据库不保存明文密码；会话表只保存随机令牌的 SHA-256 哈希。
-
-`GET /api/store` 在当前认证用户没有数据时返回 `404` 和 `{ "store": null }`。前端会识别这个状态，并尝试从旧的浏览器 `localStorage` 自动迁移。
-
-`PUT /api/store` 接收完整 Store JSON，后端只做基础对象校验，然后保存：
-
-- `schema_version`
-- `payload`
-- `updated_at`
-- `version`
-
-后端会通过响应头返回当前版本：
-
-```text
-x-car-utils-store-version
-x-car-utils-updated-at
-```
-
-前端保存时会带上 `If-Match` 或 `If-None-Match`，避免多个浏览器窗口用旧 Store 覆盖新 Store。
-
-`GET /api/product-lookup` 用于耗材仓库的联网资料补全。后端会搜索公开产品页并提取候选图片、简介、容量和来源，前端只在用户确认候选后写入 Store。搜索失败不影响手动添加耗材，也不会改变 SQLite 和浏览器备份的保存链路。
-
-## SQLite 文件和 Docker volume
-
-容器内数据库路径：
-
-```text
-/app/data/car-utils.sqlite
-```
-
-`docker-compose.yml` 使用 named volume：
-
-```text
-car-utils-sqlite
-```
-
-查看 volume：
-
-```bash
-docker volume ls | grep car-utils
-```
-
-## 备份数据库
-
-可以把 SQLite 文件从容器中复制出来：
-
-```bash
-docker compose cp car-utils-server:/app/data/car-utils.sqlite ./car-utils.sqlite.backup
-```
-
-也可以备份整个 volume：
-
-```bash
-docker run --rm \
-  -v car-utils-sqlite:/data \
-  -v "$PWD":/backup \
-  busybox \
-  cp /data/car-utils.sqlite /backup/car-utils.sqlite.backup
-```
-
-## 旧 localStorage 数据如何自动迁移
-
-前端现在使用按认证账户创建的 hybrid repository：
-
-1. 用户使用邮箱和密码注册或登录。
-2. 后端先按认证用户 ID 读取 `user_stores`。
-3. 若用户 Store 为空，后端会尝试从旧 `app_store` 中按注册邮箱认领历史数据。
-4. 若后端仍为空，前端读取旧 `localStorage` 的 `car-utils-store-v1`，按同一邮箱提取该账户的数据。
-5. 数据经过 `normalizeStore` 后写入认证用户的 SQLite Store。
-6. 迁移成功后，不删除根 legacy backup；认证账户另有隔离的浏览器备份 key。
-7. 后续每次保存，会先同步写账户级 `localStorage` backup，再排队写入后端。
-8. 如果刷新或关闭页面导致后端未及时写入，下次打开时会比较 backup 时间和后端更新时间；backup 更新时会优先恢复并写回后端。
-
-`STORAGE_KEY` 仍然是：
-
-```text
-car-utils-store-v1
-```
-
-账户级浏览器备份以该 key 为前缀并附加认证用户 ID。根 key 不会被删除，继续承担旧数据迁移和最后一道人工恢复保障。
-
-## API 不可用时的行为
-
-如果 Docker 后端没有启动，前端不会白屏：
-
-- 控制台会输出 warning。
-- 前端会降级读取旧 `localStorage`。
-- 保存时会保留 `localStorage` backup。
-- 后端恢复后，保存会使用现有 `mergeStores` 和版本检查，尽量避免旧窗口覆盖新数据。
-
-这只是本地开发阶段的保险策略。长期方案仍然应该以 SQLite 后端或后续统一同步层为准。
-
-## 手动验证步骤
-
-1. 运行 `docker compose up -d --build --force-recreate --wait`。
-2. 运行 `npm run dev`。
-3. 用无密码版本中完全相同的邮箱注册，确认已有旧数据能显示。
-4. 新增或编辑一条记录。
-5. 刷新页面，确认数据仍在。
-6. 停止并重启后端容器：
-
-```bash
-docker compose restart car-utils-server
-```
-
-7. 再刷新页面，确认数据仍在。
-
-## 当前限制
-
-- 本阶段没有把 Store 拆成 users、vehicles、fuelRecords 等业务表。
-- 本阶段没有改 CloudBase 加密同步格式。
-- 本阶段没有实现后端 merge。前端仍然负责 `normalizeStore` 和必要的 merge。
-- 后端只做基础 JSON 对象校验，不做完整业务 schema validation。
-- 认证后端当前运行在本机 Docker；CloudBase 静态托管站点若要使用同一账户，需要一个公网 HTTPS 后端。
-
-## 后续计划
-
-- 增加 repository/service 层测试覆盖 CloudBase 同步入口。
-- 增加管理员创建账户、密码重置与审计日志。
-- 将整包 Store 逐步实体表化。
-- 引入后端 migration 和 schema validation。
-- 统一本地 SQLite、CloudBase 和未来小程序同步的冲突合并策略。
+全库快照、Docker 迁移与回退步骤见 [后台运行](background-operation.md)。把重要备份另存到其他受保护的设备，同盘快照不能抵御磁盘故障。

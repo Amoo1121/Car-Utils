@@ -66,7 +66,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       trimmed.length >= 1
         ? buildTimeline(
             { fuelRecords: workspace.fuelRecords, washRecords: workspace.washRecords, expenseRecords: workspace.expenseRecords },
-            { query: trimmed },
+            { query: trimmed, unit: vehicle?.energyType === "纯电" ? "kWh" : "L" },
           )
             .slice(0, 8)
             .map((entry) => ({
@@ -79,7 +79,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             }))
         : [];
     return [...matched, ...records];
-  }, [commands, openEditor, query, workspace.expenseRecords, workspace.fuelRecords, workspace.washRecords]);
+  }, [commands, openEditor, query, vehicle, workspace.expenseRecords, workspace.fuelRecords, workspace.washRecords]);
 
   useEffect(() => setActive(0), [query]);
 

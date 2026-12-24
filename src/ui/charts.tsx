@@ -23,7 +23,8 @@ export function StackedBars<K extends string>({
   const max = Math.max(...totals, 1);
   const summary = data.map((item, index) => `${item.label} ${format(totals[index])}`).join("，");
   const lastNonZero = totals.reduce((last, total, index) => (total > 0 ? index : last), -1);
-  const focusIndex = active ?? lastNonZero;
+  const focusIndex = active != null && data[active] ? active : lastNonZero;
+  if (lastNonZero < 0) return <p className="chart-empty">此期间暂无支出</p>;
 
   return (
     <figure className="chart stacked-bars">
@@ -40,7 +41,7 @@ export function StackedBars<K extends string>({
           </strong>
         )}
       </div>
-      <div aria-label={`月度支出：${summary}`} className="bars" role="img" style={{ height }}>
+      <div aria-label={`月度支出：${summary}`} className="bars" role="group" style={{ height }}>
         {data.map((item, index) => (
           <button
             aria-label={`${item.label} ${format(totals[index])}`}
@@ -105,7 +106,7 @@ export function LineChart({
   const y = (value: number) => padY + (1 - (value - lo) / (hi - lo)) * (height - padY * 2);
   const path = points.map((point, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(point.value).toFixed(1)}`).join(" ");
   const area = `${path} L${x(points.length - 1).toFixed(1)},${height} L${x(0).toFixed(1)},${height} Z`;
-  const focus = active ?? points.length - 1;
+  const focus = active != null && points[active] ? active : points.length - 1;
   const summary = points.map((point) => `${point.label} ${format(point.value)}`).join("，");
 
   return (
@@ -116,7 +117,13 @@ export function LineChart({
           {points[focus].detail ? <small> {points[focus].detail}</small> : null}
         </strong>
       </div>
-      <svg aria-label={summary} preserveAspectRatio="none" role="img" viewBox={`0 0 ${width} ${height}`}>
+      <svg aria-label={summary} preserveAspectRatio="none" role="img" tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft") setActive(Math.max(0, focus - 1));
+          if (event.key === "ArrowRight") setActive(Math.min(points.length - 1, focus + 1));
+        }}
+        onBlur={() => setActive(null)}
+        viewBox={`0 0 ${width} ${height}`}>
         <defs>
           <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
             <stop offset="0%" stopColor={color} stopOpacity="0.28" />
@@ -144,9 +151,11 @@ export function LineChart({
               x={x(index) - Math.max(width / points.length, 8) / 2}
               y="0"
               onMouseEnter={() => setActive(index)}
+              onPointerDown={() => setActive(index)}
               onMouseLeave={() => setActive(null)}
             />
             <circle
+              pointerEvents="none"
               className={index === focus ? "chart-dot active" : "chart-dot"}
               cx={x(index)}
               cy={y(point.value)}
@@ -160,7 +169,7 @@ export function LineChart({
       <div className="chart-axis">
         <span>{points[0].label}</span>
         {points.length > 2 && <span>{points[Math.floor(points.length / 2)].label}</span>}
-        <span>{points.at(-1)!.label}</span>
+        {points.length > 1 && <span>{points.at(-1)!.label}</span>}
       </div>
     </figure>
   );

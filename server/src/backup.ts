@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -38,7 +38,7 @@ export class BackupManager {
   list(): BackupInfo[] {
     try {
       return readdirSync(this.options.directory)
-        .filter((name) => name.startsWith(BACKUP_PREFIX) && name.endsWith(BACKUP_SUFFIX))
+        .filter((name) => /^car-utils-\d{8}-\d{6}(?:-\d+)?-(?:auto|manual)\.sqlite$/.test(name))
         .map((name) => {
           const stats = statSync(join(this.options.directory, name));
           return { name, size: stats.size, createdAt: stats.mtimeMs };
@@ -52,10 +52,10 @@ export class BackupManager {
   create(reason: "auto" | "manual" = "manual", now = new Date()): BackupInfo {
     mkdirSync(this.options.directory, { recursive: true });
     const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
-    const name = `${BACKUP_PREFIX}${stamp}-${reason}${BACKUP_SUFFIX}`;
+    const name = `${BACKUP_PREFIX}${stamp}-${process.hrtime.bigint()}-${reason}${BACKUP_SUFFIX}`;
     const target = join(this.options.directory, name);
-    rmSync(target, { force: true });
     this.database.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+    chmodSync(target, 0o600);
     this.prune();
     const stats = statSync(target);
     return { name, size: stats.size, createdAt: stats.mtimeMs };

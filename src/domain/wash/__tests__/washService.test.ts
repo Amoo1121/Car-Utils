@@ -4,6 +4,9 @@ import {
   addWashRecordToStore,
   buildWashRecord,
   changeWashDraftType,
+  changeWashUsage,
+  createEmptyWashProductUsageDraft,
+  validateWashDraft,
   createEmptyWashDraft,
   createWashDraft,
   estimateWashProductCost,
@@ -16,6 +19,16 @@ import {
   updateWashRecordInStore,
   type WashRecordDraft,
 } from "../washService";
+
+it("recalculates saved material cost after a quantity edit and rejects negative usage", () => {
+  const saved = { ...createEmptyWashProductUsageDraft(), name: "Reset", capacity: "500", purchasePrice: "100", usedAmount: "20", estimatedCost: "4" };
+  const edited = changeWashUsage(saved, { usedAmount: "40" });
+  const draft = { ...createEmptyWashDraft(), products: [edited], locationCost: "20" };
+  expect(resolveWashCost(draft)).toBe(28);
+  expect(buildWashRecord("v", draft).products?.[0].estimatedCost).toBe(8);
+  expect(validateWashDraft({ ...draft, products: [{ ...edited, usedAmount: "-2" }] })).toMatch(/非负/);
+  expect(saved.estimatedCost).toBe("4");
+});
 
 const currentUser: User = {
   id: "user_1",

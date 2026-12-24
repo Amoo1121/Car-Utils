@@ -1,9 +1,11 @@
+import { calculateConsumption } from "./consumption";
 import type { FuelRecord, Vehicle } from "../store/types";
 import { compactDate, isDeleted, paidUnitPrice, recordCost, stationName } from "../store/utils";
 
 export type ChartPoint = {
   label: string;
   value: number;
+  detail?: string;
 };
 
 export type FuelOverviewStats = {
@@ -42,20 +44,18 @@ export type FuelInsights = {
   overallKmPerLiter: number;
 };
 
-export function calculateFuelOverview(fuelRecords: FuelRecord[]): FuelOverviewStats {
-  const activeRecords = fuelRecords.filter((record) => !isDeleted(record));
+export function calculateFuelOverview(fuelRecords: FuelRecord[], vehicle?: Vehicle): FuelOverviewStats {
+  const activeRecords = fuelRecords.filter((record) => !isDeleted(record) && (!vehicle || record.vehicleId === vehicle.id));
   const fuelCost = activeRecords.reduce((sum, record) => sum + recordCost(record), 0);
   const fuelVolume = activeRecords.reduce((sum, record) => sum + record.volume, 0);
   const recordsWithOdometer = activeRecords.filter((record) => typeof record.odometer === "number");
-  const consumptionVolume = recordsWithOdometer.reduce((sum, record) => sum + record.volume, 0);
   const sortedFuel = [...recordsWithOdometer].sort((a, b) => a.odometer! - b.odometer!);
   const firstOdometer = sortedFuel[0]?.odometer;
   const latestOdometer = sortedFuel.at(-1)?.odometer;
   const distance =
     sortedFuel.length >= 2 ? sortedFuel[sortedFuel.length - 1].odometer! - sortedFuel[0].odometer! : 0;
 
-  // TODO: replace this legacy estimate with confidence-aware interval calculations in a later phase.
-  const avgConsumption = distance > 0 ? (consumptionVolume / distance) * 100 : 0;
+  const avgConsumption = vehicle ? calculateConsumption(vehicle, activeRecords).average : 0;
 
   return {
     fuelCost,
@@ -68,35 +68,36 @@ export function calculateFuelOverview(fuelRecords: FuelRecord[]): FuelOverviewSt
   };
 }
 
-export function calculateFuelInsights(vehicle: Vehicle, fuelRecords: FuelRecord[]): FuelInsights {
+export function calculateFuelInsights(vehicle: Vehicle, fuelRecords: FuelRecord[], consumption = calculateConsumption(vehicle, fuelRecords), trendLimit = 12): FuelInsights {
   const ordered = fuelRecords
-    .filter((record) => !isDeleted(record))
+    .filter((record) => !isDeleted(record) && record.vehicleId === vehicle.id)
     .sort((a, b) => a.date.localeCompare(b.date));
-  const recent = ordered.slice(-12);
+  const recent = ordered.slice(-trendLimit);
   const pricePoints = recent.map((record) => ({
     label: compactDate(record.date),
     value: paidUnitPrice(record),
+    detail: record.station || undefined,
   }));
   const costPoints = recent.map((record) => ({
     label: compactDate(record.date),
     value: recordCost(record),
   }));
 
-  const stationSummaryMap = new Map<string, { count: number; unitPriceTotal: number; volume: number }>();
-  const qualitySummaryMap = new Map<string, { count: number; unitPriceTotal: number; volume: number }>();
+  const stationSummaryMap = new Map<string, { count: number; paidTotal: number; volume: number }>();
+  const qualitySummaryMap = new Map<string, { count: number; paidTotal: number; volume: number }>();
   ordered.forEach((record) => {
     const station = stationName(record);
     const grade = record.fuelGrade || "未记录油品";
-    const qualityKey = `${station}__${grade}`;
-    const current = stationSummaryMap.get(station) ?? { count: 0, unitPriceTotal: 0, volume: 0 };
+    const qualityKey = JSON.stringify([station, grade]);
+    const current = stationSummaryMap.get(station) ?? { count: 0, paidTotal: 0, volume: 0 };
     current.count += 1;
-    current.unitPriceTotal += paidUnitPrice(record);
+    current.paidTotal += recordCost(record);
     current.volume += record.volume;
     stationSummaryMap.set(station, current);
 
-    const currentQuality = qualitySummaryMap.get(qualityKey) ?? { count: 0, unitPriceTotal: 0, volume: 0 };
+    const currentQuality = qualitySummaryMap.get(qualityKey) ?? { count: 0, paidTotal: 0, volume: 0 };
     currentQuality.count += 1;
-    currentQuality.unitPriceTotal += paidUnitPrice(record);
+    currentQuality.paidTotal += recordCost(record);
     currentQuality.volume += record.volume;
     qualitySummaryMap.set(qualityKey, currentQuality);
   });
@@ -105,47 +106,22 @@ export function calculateFuelInsights(vehicle: Vehicle, fuelRecords: FuelRecord[
     .map(([station, summary]) => ({
       station,
       recordCount: summary.count,
-      avgUnitPrice: summary.unitPriceTotal / summary.count,
+      avgUnitPrice: summary.paidTotal / (summary.volume || 1),
       totalVolume: summary.volume,
     }))
     .sort((a, b) => b.recordCount - a.recordCount || a.avgUnitPrice - b.avgUnitPrice);
 
   const tankSize =
     vehicle.energyType !== "纯电" && vehicle.tankSize && vehicle.tankSize > 0 ? vehicle.tankSize : undefined;
-  const recordsWithOdometer = ordered
-    .filter((record) => typeof record.odometer === "number")
-    .sort((a, b) => a.odometer! - b.odometer!);
   const performanceMap = new Map<string, { intervals: number; distanceTotal: number; consumedTotal: number }>();
-
-  if (tankSize) {
-    for (let index = 1; index < recordsWithOdometer.length; index += 1) {
-      const previous = recordsWithOdometer[index - 1];
-      const current = recordsWithOdometer[index];
-      const previousStation = previous.station.trim();
-      const previousGrade = previous.fuelGrade || "未记录油品";
-      const distance = current.odometer! - previous.odometer!;
-      const hasFuelLevels = previous.fuelLevelAfter != null && current.fuelLevelBefore != null;
-
-      if (!previousStation || !hasFuelLevels || distance <= 0) continue;
-
-      // TODO: this intentionally preserves the current fuel-level interval estimate and thresholds.
-      const consumedVolume = tankSize * ((previous.fuelLevelAfter! - current.fuelLevelBefore!) / 100);
-      const consumption = (consumedVolume / distance) * 100;
-
-      if (consumedVolume <= 0 || consumption < 2 || consumption > 30) continue;
-
-      const station = stationName(previous);
-      const qualityKey = `${station}__${previousGrade}`;
-      const currentPerformance = performanceMap.get(qualityKey) ?? {
-        intervals: 0,
-        distanceTotal: 0,
-        consumedTotal: 0,
-      };
-      currentPerformance.intervals += 1;
-      currentPerformance.distanceTotal += distance;
-      currentPerformance.consumedTotal += consumedVolume;
-      performanceMap.set(qualityKey, currentPerformance);
-    }
+  for (const interval of consumption.intervals) {
+    if (!interval.station || !interval.fuelGrade || consumption.unit !== "L") continue;
+    const key = JSON.stringify([interval.station, interval.fuelGrade]);
+    const stats = performanceMap.get(key) ?? { intervals: 0, distanceTotal: 0, consumedTotal: 0 };
+    stats.intervals++;
+    stats.distanceTotal += interval.distance;
+    stats.consumedTotal += interval.consumed;
+    performanceMap.set(key, stats);
   }
 
   const overallDistance = [...performanceMap.values()].reduce((sum, performance) => sum + performance.distanceTotal, 0);
@@ -153,7 +129,7 @@ export function calculateFuelInsights(vehicle: Vehicle, fuelRecords: FuelRecord[
   const overallKmPerLiter = overallConsumed > 0 ? overallDistance / overallConsumed : 0;
   const stationPerformances: StationPerformance[] = [...performanceMap.entries()]
     .map(([qualityKey, performance]) => {
-      const [station, grade] = qualityKey.split("__");
+      const [station, grade] = JSON.parse(qualityKey) as [string, string];
       const summary = qualitySummaryMap.get(qualityKey);
       const avgKmPerLiter = performance.distanceTotal / performance.consumedTotal;
       const avgConsumption = (performance.consumedTotal / performance.distanceTotal) * 100;
@@ -165,7 +141,7 @@ export function calculateFuelInsights(vehicle: Vehicle, fuelRecords: FuelRecord[
         avgConsumption,
         relativeToAverage: overallKmPerLiter > 0 ? (avgKmPerLiter / overallKmPerLiter - 1) * 100 : 0,
         recordCount: summary?.count ?? 0,
-        avgUnitPrice: summary ? summary.unitPriceTotal / summary.count : 0,
+        avgUnitPrice: summary ? summary.paidTotal / (summary.volume || 1) : 0,
         totalVolume: summary?.volume ?? 0,
       };
     })
@@ -177,7 +153,7 @@ export function calculateFuelInsights(vehicle: Vehicle, fuelRecords: FuelRecord[
     costPoints,
     stationSummaries,
     stationPerformances,
-    canCompareStations: stationPerformances.length >= 2,
+    canCompareStations: new Set(stationPerformances.map((item) => item.station)).size >= 2,
     hasTankSize: Boolean(tankSize),
     validIntervalCount: [...performanceMap.values()].reduce((sum, item) => sum + item.intervals, 0),
     overallKmPerLiter,

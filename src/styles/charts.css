@@ -44,6 +44,8 @@
 }
 
 .bars {
+  overflow-x: auto;
+  overflow-y: hidden;
   display: flex;
   align-items: stretch;
   gap: 6px;
@@ -56,7 +58,7 @@
   justify-content: flex-end;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  min-width: 28px;
   padding: 0;
   border: 0;
   background: none;
@@ -83,10 +85,13 @@
 }
 
 .bar small {
+  max-width: 100%;
   color: var(--text-3);
   font-size: 11px;
   white-space: nowrap;
 }
+
+.bars:has(> :nth-child(13)) .bar { min-width: 42px; }
 
 .bar.active small {
   color: var(--text);

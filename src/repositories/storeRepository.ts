@@ -1,6 +1,10 @@
 import type { Store } from "../shared/carData";
 
 export type PersistenceStatus =
+  | "saving"
+  | "session_changed"
+  | "backup_unavailable"
+  | "save_failed"
   | "backend_connected"
   | "backend_empty_importing_legacy"
   | "backend_persisted"
@@ -44,10 +48,12 @@ export interface RemoteStoreRepository {
 export type LegacyStoreSnapshot = {
   store: Store;
   savedAt?: number;
+  pending?: boolean;
 };
 
 export type SaveLegacyStoreOptions = {
   savedAt?: number;
+  pending?: boolean;
 };
 
 export interface LegacyStoreRepository {
@@ -58,7 +64,7 @@ export interface LegacyStoreRepository {
 
 export interface StoreRepository {
   load(): Promise<StoreLoadResult>;
-  save(store: Store): Promise<void>;
+  save(store: Store): Promise<Store | undefined>;
   replace(store: Store): Promise<void>;
   getPersistenceStatus(): PersistenceStatusSnapshot | null;
   subscribePersistenceStatus(listener: PersistenceStatusListener): () => void;

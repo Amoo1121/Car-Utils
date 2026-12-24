@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import * as cheerio from "cheerio";
+import { parse, type DefaultTreeAdapterMap } from "parse5";
 
 export type ProductLookupCandidate = {
   title: string;
@@ -67,19 +67,18 @@ async function searchProductPages(query: string, fetcher: FetchLike) {
     throw new Error(`Product search failed with HTTP ${response.status}.`);
   }
 
-  const $ = cheerio.load((await response.text()).slice(0, MAX_HTML_LENGTH));
+  const nodes = await readHtml(response);
   const queryTokens = tokenize(query);
   const results: SearchResult[] = [];
 
-  $(".result").each((_index, element) => {
-    const result = $(element);
-    const link = result.find(".result__a").first();
-    const sourceUrl = unwrapSearchResultUrl(link.attr("href"));
-    if (!sourceUrl || !isSafePublicUrl(sourceUrl)) return;
-
-    const title = cleanText(link.text());
-    const description = cleanText(result.find(".result__snippet").first().text());
-    if (!title) return;
+  for (const result of nodes.filter((node) => hasClass(node, "result"))) {
+    const children = [...walk(result)].filter((node): node is Element => "tagName" in node);
+    const link = children.find((node) => hasClass(node, "result__a"));
+    const sourceUrl = unwrapSearchResultUrl(attr(link, "href"));
+    if (!sourceUrl || !isSafePublicUrl(sourceUrl)) continue;
+    const title = cleanText(textContent(link));
+    const description = cleanText(textContent(children.find((node) => hasClass(node, "result__snippet"))));
+    if (!title) continue;
 
     results.push({
       title,
@@ -87,7 +86,7 @@ async function searchProductPages(query: string, fetcher: FetchLike) {
       sourceUrl,
       score: scoreSearchResult(title, description, new URL(sourceUrl).hostname, queryTokens),
     });
-  });
+  }
 
   return results
     .sort((left, right) => right.score - left.score)
@@ -106,23 +105,23 @@ async function readProductPage(result: SearchResult, fetcher: FetchLike): Promis
   }
 
   const sourceUrl = response.url && isSafePublicUrl(response.url) ? response.url : result.sourceUrl;
-  const $ = cheerio.load((await response.text()).slice(0, MAX_HTML_LENGTH));
+  const nodes = await readHtml(response);
   const title =
-    readMeta($, "property", "og:title") ||
-    readMeta($, "name", "twitter:title") ||
-    cleanText($("title").first().text()) ||
+    readMeta(nodes, "property", "og:title") ||
+    readMeta(nodes, "name", "twitter:title") ||
+    cleanText(textContent(nodes.find((node) => node.tagName === "title"))) ||
     result.title;
   const description =
-    readMeta($, "property", "og:description") ||
-    readMeta($, "name", "description") ||
-    readMeta($, "name", "twitter:description") ||
+    readMeta(nodes, "property", "og:description") ||
+    readMeta(nodes, "name", "description") ||
+    readMeta(nodes, "name", "twitter:description") ||
     result.description;
   const rawImageUrl =
-    readMeta($, "property", "og:image") ||
-    readMeta($, "property", "og:image:secure_url") ||
-    readMeta($, "name", "twitter:image") ||
-    cleanText($('link[rel="image_src"]').first().attr("href") ?? "") ||
-    readJsonLdImage($);
+    readMeta(nodes, "property", "og:image") ||
+    readMeta(nodes, "property", "og:image:secure_url") ||
+    readMeta(nodes, "name", "twitter:image") ||
+    cleanText(attr(nodes.find((node) => node.tagName === "link" && attr(node, "rel") === "image_src"), "href") ?? "") ||
+    readJsonLdImage(nodes);
   const imageUrl = resolvePublicUrl(rawImageUrl, sourceUrl);
 
   return {
@@ -150,6 +149,7 @@ async function fetchPublicPage(sourceUrl: string, fetcher: FetchLike) {
 
     if (response.status < 300 || response.status >= 400) return response;
 
+    await response.body?.cancel();
     const location = response.headers.get("location");
     if (!location) throw new Error("Product page redirect is missing a location.");
     currentUrl = new URL(location, currentUrl).toString();
@@ -158,25 +158,69 @@ async function fetchPublicPage(sourceUrl: string, fetcher: FetchLike) {
   throw new Error("Product page redirected too many times.");
 }
 
-function readMeta($: cheerio.CheerioAPI, attribute: "name" | "property", value: string) {
-  return cleanText($(`meta[${attribute}="${value}"]`).first().attr("content") ?? "");
+type Element = DefaultTreeAdapterMap["element"];
+type HtmlNode = DefaultTreeAdapterMap["node"];
+
+async function readHtml(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return [];
+  const decoder = new TextDecoder();
+  let html = "";
+  let remaining = MAX_HTML_LENGTH;
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      html += decoder.decode(value.subarray(0, remaining), { stream: true });
+      remaining -= value.length;
+    }
+  } finally {
+    await reader.cancel();
+  }
+  return [...walk(parse(html + decoder.decode()))].filter((node): node is Element => "tagName" in node);
 }
 
-function readJsonLdImage($: cheerio.CheerioAPI) {
-  let imageUrl = "";
-
-  $('script[type="application/ld+json"]').each((_index, element) => {
-    if (imageUrl) return;
-
-    try {
-      const value = JSON.parse($(element).text()) as unknown;
-      imageUrl = findJsonLdImage(value) ?? "";
-    } catch {
-      // Some sites publish invalid JSON-LD; other metadata can still be used.
+function* walk(root: HtmlNode) {
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop()!;
+    yield node;
+    if ("childNodes" in node) {
+      for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
     }
-  });
+  }
+}
 
-  return imageUrl;
+function attr(node: Element | undefined, key: string) {
+  return node?.attrs.find((attribute) => attribute.name === key)?.value;
+}
+
+function hasClass(node: Element, name: string) {
+  return attr(node, "class")?.split(/\s+/).includes(name);
+}
+
+function textContent(node: Element | undefined) {
+  if (!node) return "";
+  let text = "";
+  for (const child of walk(node)) if ("value" in child) text += child.value;
+  return text;
+}
+
+function readMeta(nodes: Element[], attribute: string, value: string) {
+  return cleanText(attr(nodes.find((node) => node.tagName === "meta" && attr(node, attribute) === value), "content") ?? "");
+}
+
+function readJsonLdImage(nodes: Element[]) {
+  for (const node of nodes) {
+    if (node.tagName !== "script" || attr(node, "type") !== "application/ld+json") continue;
+    try {
+      const image = findJsonLdImage(JSON.parse(textContent(node)));
+      if (image) return image;
+    } catch {
+      // Invalid structured data is common on third-party pages.
+    }
+  }
+  return "";
 }
 
 function findJsonLdImage(value: unknown): string | undefined {

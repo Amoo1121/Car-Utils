@@ -46,7 +46,7 @@ export function Sheet({ open, title, subtitle, icon, tone = "accent", dirty, onC
     document.body.style.overflow = "hidden";
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
         event.stopPropagation();
         requestClose();
         return;
@@ -65,9 +65,9 @@ export function Sheet({ open, title, subtitle, icon, tone = "accent", dirty, onC
       }
     }
 
-    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus?.({ preventScroll: true });
     };

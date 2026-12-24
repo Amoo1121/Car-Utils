@@ -1,9 +1,11 @@
 import {
   DATA_SCHEMA_VERSION,
-  mergeStores,
   normalizeStore,
+  normalizeEmail,
   type Store,
 } from "./carData";
+import { previewLedgerImport } from "../domain/store/importLedger";
+import { validateImportShape } from "../domain/store/migration";
 
 export const CLOUD_SYNC_CONFIG_KEY = "car-utils-cloud-sync-config-v1";
 
@@ -59,11 +61,9 @@ export function createDefaultCloudSyncConfig(): CloudSyncConfig {
   };
 }
 
-export function loadCloudSyncConfig(): CloudSyncConfig {
-  if (typeof localStorage === "undefined") return createDefaultCloudSyncConfig();
-
+export function loadCloudSyncConfig(accountId?: string): CloudSyncConfig {
   try {
-    const raw = localStorage.getItem(CLOUD_SYNC_CONFIG_KEY);
+    const raw = localStorage.getItem(accountId ? CLOUD_SYNC_CONFIG_KEY + ":" + accountId : CLOUD_SYNC_CONFIG_KEY);
     if (!raw) return createDefaultCloudSyncConfig();
     return normalizeCloudSyncConfig(JSON.parse(raw));
   } catch {
@@ -71,9 +71,16 @@ export function loadCloudSyncConfig(): CloudSyncConfig {
   }
 }
 
-export function saveCloudSyncConfig(config: CloudSyncConfig) {
-  if (typeof localStorage === "undefined") return;
-  localStorage.setItem(CLOUD_SYNC_CONFIG_KEY, JSON.stringify(normalizeCloudSyncConfig(config)));
+export function saveCloudSyncConfig(config: CloudSyncConfig, accountId: string) {
+  const settings = { ...normalizeCloudSyncConfig(config), syncKey: "", accessKey: "" };
+  localStorage.setItem(CLOUD_SYNC_CONFIG_KEY + ":" + accountId, JSON.stringify(settings));
+}
+
+/** Only offer legacy credentials when this ledger previously synced to that document. */
+export async function previousCloudConfig(documentId?: string) {
+  if (!documentId || !globalThis.crypto?.subtle) return;
+  const legacy = loadCloudSyncConfig();
+  if (legacy.syncKey && await makeSyncDocumentId(legacy.syncKey) === documentId) return legacy;
 }
 
 export function validateCloudSyncConfig(config: CloudSyncConfig) {
@@ -101,8 +108,16 @@ export async function syncStoreWithCloud(localStore: Store, config: CloudSyncCon
   const documentRef = database.collection(normalizedConfig.collectionName).doc(documentId);
   const remoteDocument = await readCloudDocument(documentRef);
   const remoteStore = remoteDocument ? await readRemoteStore(remoteDocument, normalizedConfig.syncKey) : null;
+  if (remoteDocument && !remoteStore) throw new Error("云端文档格式无法识别，已停止同步。");
+  const owner = localStore.users.find((user) => user.id === localStore.currentUserId);
+  if (remoteStore && (!owner || remoteStore.users.length !== 1 ||
+      (remoteStore.users[0].id !== owner.id && normalizeEmail(remoteStore.users[0].email) !== normalizeEmail(owner.email)))) {
+    throw new Error("云端账本不属于当前账户，已停止同步，请核对同步密钥。");
+  }
   const syncedAt = Date.now();
-  const mergedBase = remoteStore ? mergeStores(localStore, remoteStore) : normalizeStore(localStore);
+  const merged = remoteStore ? previewLedgerImport(localStore, remoteStore) : null;
+  if (merged?.counts.excluded) throw new Error("云端包含其他账户的记录，已停止同步。");
+  const mergedBase = merged?.store ?? normalizeStore(localStore);
   const mergedStore = normalizeStore({
     ...mergedBase,
     syncState: {
@@ -191,11 +206,19 @@ async function readCloudDocument(documentRef: any): Promise<CloudSyncDocument | 
 }
 
 async function readRemoteStore(document: CloudSyncDocument, syncKey: string) {
+  if ((document.documentVersion != null && document.documentVersion !== CLOUD_DOCUMENT_VERSION) ||
+      (document.schemaVersion ?? 0) > DATA_SCHEMA_VERSION) {
+    throw new Error("云端文档版本不兼容，已停止同步。");
+  }
+  if (document.encrypted && (!document.payload || !document.crypto)) throw new Error("云端文档不完整。");
   if (document.encrypted && document.payload && document.crypto) {
     return decryptStore(document, syncKey);
   }
 
-  if (document.store) return normalizeStore(document.store);
+  if (document.store) {
+    validateImportShape(document.store);
+    return normalizeStore(document.store);
+  }
   return null;
 }
 
@@ -248,7 +271,9 @@ async function decryptStore(document: CloudSyncDocument, syncKey: string) {
       key,
       bytesToArrayBuffer(base64ToBytes(document.payload)),
     );
-    return normalizeStore(JSON.parse(new TextDecoder().decode(decrypted)));
+    const value = JSON.parse(new TextDecoder().decode(decrypted));
+    validateImportShape(value);
+    return normalizeStore(value);
   } catch (error) {
     throw new Error(`无法解密云端数据，请检查同步密钥是否一致：${getErrorMessage(error)}`);
   }
@@ -322,9 +347,8 @@ function base64ToBytes(value: string) {
 function isMissingDocumentError(error: unknown) {
   const message = getErrorMessage(error).toLowerCase();
   return (
-    message.includes("not found") ||
-    message.includes("not exist") ||
-    message.includes("does not exist") ||
+    message.includes("document not found") ||
+    message.includes("document does not exist") ||
     message.includes("db_doc_not_found")
   );
 }

@@ -3,7 +3,7 @@
 // 只使用 Node 内置模块，便于在 launchd 和 .app 中直接调用。
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ const LEGACY_CONTAINERS = ["car-utils-web", "car-utils-server"];
 const env = readDotEnv();
 const NODE_PATH = stableNodePath();
 const PORT = Number(env.CAR_UTILS_APP_PORT || 4173);
-const HOST = env.CAR_UTILS_HOST || "0.0.0.0";
+const HOST = env.CAR_UTILS_HOST || "127.0.0.1";
 const APP_URL = `http://localhost:${PORT}/`;
 
 const commands = {
@@ -36,6 +36,7 @@ const commands = {
   launch,
   logs,
   backup,
+  restore,
   migrate: migrateFromDocker,
   uninstall,
   help,
@@ -69,6 +70,7 @@ function help() {
   open        在浏览器 App 窗口中打开
   logs        查看最近日志
   backup      立即创建一份 SQLite 备份
+  restore <文件>  停服后从 SQLite 快照恢复，自动留存恢复前快照
   migrate     从旧 Docker 版复制数据（只复制，不删除 Docker 数据）
   uninstall   移除后台服务和 App 图标（保留全部数据）
 
@@ -180,15 +182,29 @@ async function backup() {
   if (!existsSync(DB_PATH)) throw new Error("尚未找到本机数据库。");
   mkdirSync(BACKUP_DIR, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
-  const target = join(BACKUP_DIR, `car-utils-${stamp}-manual.sqlite`);
-  const { DatabaseSync } = await import("node:sqlite");
-  const database = new DatabaseSync(DB_PATH);
-  try {
-    database.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
-  } finally {
-    database.close();
-  }
+  const target = join(BACKUP_DIR, `car-utils-${stamp}-${process.hrtime.bigint()}-manual.sqlite`);
+  const { snapshot } = await import("./ledger-snapshot.mjs");
+  snapshot(DB_PATH, target);
   console.log(`✔ 备份已写入：${target}`);
+}
+
+async function requireStopped() {
+  assertMac();
+  if (await isHealthy() || launchctl(["print", `gui/${uid()}/${LABEL}`], { allowFailure: true }).ok) {
+    throw new Error("请关闭各设备上的 Car Utils 页面，并先运行 npm run car -- stop。");
+  }
+}
+
+async function restore() {
+  const source = process.argv[3];
+  if (!source || !existsSync(source) || resolve(source) === DB_PATH) {
+    throw new Error("请指定要恢复的 SQLite 快照文件路径。");
+  }
+  await requireStopped();
+  const { replaceLedger, snapshot } = await import("./ledger-snapshot.mjs");
+  const info = replaceLedger(DB_PATH, "restore", target => snapshot(source, target));
+  if (info.backup) console.log("恢复前快照：", info.backup);
+  console.log("已恢复数据库，请运行 npm run car -- start。");
 }
 
 async function migrateFromDocker({ quiet = false } = {}) {
@@ -208,53 +224,24 @@ async function migrateFromDocker({ quiet = false } = {}) {
     return false;
   }
 
-  mkdirSync(DATA_DIR, { recursive: true });
-  if (existsSync(DB_PATH)) {
-    mkdirSync(BACKUP_DIR, { recursive: true });
-    copyFileSync(DB_PATH, join(BACKUP_DIR, `car-utils-before-migrate-${Date.now()}.sqlite`));
-  }
-
-  const temp = join(DATA_DIR, `.migrate-${Date.now()}.sqlite`);
+  await requireStopped();
+  const { replaceLedger } = await import("./ledger-snapshot.mjs");
+  const image = findLegacyImage();
   const snapshotScript =
     "const {DatabaseSync}=require('node:sqlite');" +
     "const d=new DatabaseSync('/data/car-utils.sqlite',{readOnly:true});" +
-    "require('fs').rmSync('/out/snap.sqlite',{force:true});" +
     "d.exec(\"VACUUM INTO '/out/snap.sqlite'\");d.close();";
-
-  const image = findLegacyImage();
-  const outDir = dirname(temp);
-  const result = run(
-    "docker",
-    [
+  const info = replaceLedger(DB_PATH, "migrate", (target) => {
+    run("docker", [
       "run", "--rm",
       "-v", `${LEGACY_VOLUME}:/data:ro`,
-      "-v", `${outDir}:/out`,
+      "-v", `${dirname(target)}:/out`,
       "--entrypoint", "node",
-      image,
-      "--no-warnings", "-e", snapshotScript,
-    ],
-    { allowFailure: true },
-  );
-  const snapshot = join(outDir, "snap.sqlite");
-  if (!result.ok || !existsSync(snapshot)) {
-    throw new Error(`从 Docker 读取旧数据失败：${result.stderr || result.stdout}`);
-  }
-  renameSync(snapshot, temp);
-
-  const { DatabaseSync } = await import("node:sqlite");
-  const check = new DatabaseSync(temp, { readOnly: true });
-  const integrity = check.prepare("PRAGMA integrity_check").get();
-  const users = check.prepare("SELECT COUNT(*) AS count FROM auth_users").get();
-  const stores = check.prepare("SELECT COUNT(*) AS count FROM user_stores").get();
-  check.close();
-  if (integrity?.integrity_check !== "ok") {
-    rmSync(temp, { force: true });
-    throw new Error("旧数据库完整性校验失败，已放弃迁移。Docker 中的数据未被改动。");
-  }
-
-  renameSync(temp, DB_PATH);
-  console.log(`  ✔ 已从 Docker 复制数据：${users.count} 个账户，${stores.count} 份车辆账本`);
-  console.log(`    Docker 数据卷 ${LEGACY_VOLUME} 原样保留，可作为额外备份。`);
+      image, "--no-warnings", "-e", snapshotScript,
+    ]);
+  });
+  if (info.backup) console.log("迁移前快照：", info.backup);
+  console.log(`  已复制 ${info.users} 个账户、${info.stores} 份账本${info.legacy ? "和旧版共享账本" : ""}。Docker 数据卷保持不变。`);
   return true;
 }
 
@@ -320,7 +307,8 @@ ${Object.entries(variables)
 </dict>
 </plist>
 `;
-  writeFileSync(PLIST_PATH, plist);
+  writeFileSync(PLIST_PATH, plist, { mode: 0o600 });
+  chmodSync(PLIST_PATH, 0o600);
 }
 
 function launchctlReload() {
@@ -446,7 +434,7 @@ function findLegacyImage() {
 async function isHealthy() {
   try {
     const response = await fetch(`http://127.0.0.1:${PORT}/api/health`, { signal: AbortSignal.timeout(1500) });
-    return response.ok;
+    return response.ok && (await response.json()).ok === true;
   } catch {
     return false;
   }
@@ -496,7 +484,7 @@ function assertMac() {
 
 function assertNodeVersion() {
   const major = Number(process.versions.node.split(".")[0]);
-  if (major < 22) throw new Error(`需要 Node.js 22 或更高版本（当前 ${process.versions.node}）。`);
+  if (major < 22 || (major === 22 && Number(process.versions.node.split(".")[1]) < 13)) throw new Error(`需要 Node.js 22.13 或更高版本（当前 ${process.versions.node}）。`);
   console.log(`  Node.js ${process.versions.node} · ${NODE_PATH}`);
 }
 

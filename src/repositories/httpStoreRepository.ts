@@ -1,7 +1,10 @@
 import { normalizeStore, type Store } from "../shared/carData";
+import { validateImportShape } from "../domain/store/migration";
 import type { PutStoreOptions, RemoteStoreRepository, RemoteStoreSnapshot } from "./storeRepository";
 
 type FetchLike = typeof fetch;
+
+export class AccountChangedError extends Error {}
 
 export class StoreVersionConflictError extends Error {
   constructor(readonly remoteSnapshot: RemoteStoreSnapshot | null) {
@@ -14,6 +17,7 @@ export class HttpStoreRepository implements RemoteStoreRepository {
   constructor(
     private readonly baseUrl = getDefaultApiBaseUrl(),
     private readonly fetcher: FetchLike = fetch,
+    private readonly accountId?: string,
   ) {}
 
   async getStore() {
@@ -24,23 +28,21 @@ export class HttpStoreRepository implements RemoteStoreRepository {
       },
     });
 
-    if (response.status === 404) return null;
+    if (response.status === 404) {
+      const body = await response.json();
+      if (body?.store === null) return null;
+      throw new Error("账本 API 不存在，请更新本机服务。");
+    }
     if (!response.ok) {
       throw new Error(`Failed to load store from local API: HTTP ${response.status}`);
     }
 
-    const payload = (await response.json()) as unknown;
-    const storeValue = unwrapStorePayload(payload);
-    return storeValue
-      ? {
-          store: normalizeStore(storeValue),
-          ...readStoreMetadata(response),
-        }
-      : null;
+    const payload = await response.json();
+    if (!this.accountId && payload?.store === null) return null;
+    return this.snapshot(response, payload);
   }
 
   async putStore(store: Store, options: PutStoreOptions = {}) {
-    const normalizedStore = normalizeStore(store);
     const headers = new Headers({
       Accept: "application/json",
       "Content-Type": "application/json",
@@ -54,21 +56,30 @@ export class HttpStoreRepository implements RemoteStoreRepository {
     const response = await this.request(this.resolveUrl("/api/store"), {
       method: "PUT",
       headers,
-      body: JSON.stringify(normalizedStore),
+      body: JSON.stringify(store),
     });
 
     if (response.status === 409) {
-      throw new StoreVersionConflictError(await readConflictSnapshot(response));
+      const payload = await response.json();
+      throw new StoreVersionConflictError(payload?.store ? this.snapshot(response, payload) : null);
     }
     if (!response.ok) {
       throw new Error(`Failed to save store to local API: HTTP ${response.status}`);
     }
 
-    const payload = (await response.json()) as unknown;
-    return {
-      store: normalizeStore(unwrapStorePayload(payload) ?? payload),
-      ...readStoreMetadata(response),
-    };
+    return this.snapshot(response, await response.json());
+  }
+
+  private snapshot(response: Response, payload: unknown): RemoteStoreSnapshot {
+    const value = unwrapStorePayload(payload);
+    const metadata = readStoreMetadata(response, payload);
+    if (this.accountId) {
+      validateImportShape(value);
+      if (!Array.isArray((value as Partial<Store>).users) || !metadata.version) {
+        throw new Error("账本或版本信息不完整，已暂停写入");
+      }
+    }
+    return { store: normalizeStore(value), ...metadata };
   }
 
   private resolveUrl(path: string) {
@@ -76,9 +87,15 @@ export class HttpStoreRepository implements RemoteStoreRepository {
     return normalizedBaseUrl ? `${normalizedBaseUrl}${path}` : path;
   }
 
-  private request(input: RequestInfo | URL, init?: RequestInit) {
+  private async request(input: RequestInfo | URL, init?: RequestInit) {
     const fetcher = this.fetcher;
-    return fetcher(input, { ...init, credentials: "include", cache: "no-store" });
+    const headers = new Headers(init?.headers);
+    if (this.accountId) headers.set("X-Car-Utils-Account", this.accountId);
+    const response = await fetcher(input, {
+      ...init, headers, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status === 401 || response.status === 412) throw new AccountChangedError("登录已过期或账户已切换");
+    return response;
   }
 }
 
@@ -96,21 +113,6 @@ function unwrapStorePayload(payload: unknown) {
   }
 
   return payload;
-}
-
-async function readConflictSnapshot(response: Response): Promise<RemoteStoreSnapshot | null> {
-  try {
-    const payload = (await response.json()) as unknown;
-    const storeValue = unwrapStorePayload(payload);
-    return storeValue
-      ? {
-          store: normalizeStore(storeValue),
-          ...readStoreMetadata(response, payload),
-        }
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function readStoreMetadata(response: Response, payload?: unknown) {

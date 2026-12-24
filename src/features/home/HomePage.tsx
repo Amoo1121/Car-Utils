@@ -1,4 +1,19 @@
-import { AlertTriangle, ArrowRight, BellRing, CalendarClock, Car, Droplets, Fuel, Plus, Receipt, Settings2, Wrench, Zap } from "lucide-react";
+import {
+  ArrowRight,
+  BellRing,
+  CalendarClock,
+  Gauge,
+  Route,
+  Wallet,
+  Car,
+  Droplets,
+  Fuel,
+  Plus,
+  Receipt,
+  Settings2,
+  Wrench,
+  Zap,
+} from "lucide-react";
 import { useMemo } from "react";
 import { calculateConsumption, calculateFuelPriceStats } from "../../domain/analytics/consumption";
 import { monthlyCosts, summarizeCosts } from "../../domain/analytics/costAnalytics";
@@ -9,13 +24,14 @@ import { filterActive } from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
 import { StackedBars } from "../../ui/charts";
 import { EmptyState } from "../../ui/EmptyState";
-import { km, money, num, shortMonth } from "../../ui/format";
+import { money, num, shortMonth } from "../../ui/format";
 import { TimelineRow } from "../timeline/TimelineRow";
 import { categoryColors } from "../../ui/palette";
 
 export function HomePage() {
   const workspace = useWorkspace();
-  const { vehicle, fuelRecords, washRecords, expenseRecords, allFuelRecords, openEditor, navigate, session, allVehicles } = workspace;
+  const { vehicle, fuelRecords, washRecords, expenseRecords, allFuelRecords, openEditor, navigate, session, allVehicles } =
+    workspace;
 
   const data = useMemo(() => {
     if (!vehicle) return null;
@@ -31,7 +47,7 @@ export function HomePage() {
       year: summarizeCosts(vehicle, records, "12m"),
       months: monthlyCosts(records, 6),
       reminders: buildReminders({ vehicle, fuelRecords: fuel, washRecords: wash, expenseRecords: expense }),
-      recent: buildTimeline(records).slice(0, 6),
+      recent: buildTimeline(records, { unit: vehicle.energyType === "纯电" ? "kWh" : "L" }).slice(0, 7),
       total: fuel.length + wash.length + expense.length,
     };
   }, [allFuelRecords, expenseRecords, fuelRecords, vehicle, washRecords]);
@@ -62,89 +78,92 @@ export function HomePage() {
 
   const isEv = vehicle.energyType === "纯电";
   const unit = data.consumption.unit;
-  const greeting = (() => {
-    const hour = new Date().getHours();
-    return hour < 6 ? "夜深了" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
-  })();
-
   return (
-    <div className="page-stack">
-      <section className="hero-card">
-        <div className="hero-top">
-          <div>
-            <p className="hero-greeting">
-              {greeting}，{session.authUser?.displayName}
-            </p>
-            <h1>{vehicle.nickname}</h1>
-            <p className="hero-meta">
-              {[`${vehicle.brand} ${vehicle.model}`.trim(), vehicle.year && `${vehicle.year} 款`, vehicle.plate, vehicle.energyType].filter(Boolean).join(" · ")}
-            </p>
-          </div>
-          <button aria-label="编辑车辆" className="icon-button hero-edit" type="button" onClick={() => openEditor({ kind: "vehicle", vehicleId: vehicle.id })}>
-            <Settings2 size={18} />
-          </button>
-        </div>
-        <div className="odometer" aria-label={`总里程 ${km(data.odometer.latest)}`}>
-          <span className="odometer-value">{data.odometer.latest ? Math.round(data.odometer.latest).toLocaleString("zh-CN") : "—"}</span>
-          <span className="odometer-unit">km</span>
-          {data.odometer.dailyDistance && <span className="odometer-rate">日均 {num(data.odometer.dailyDistance, 0)} km</span>}
-        </div>
-        <dl className="hero-stats">
-          <div>
-            <dt>近 30 天花费</dt>
-            <dd>{money(data.month.total)}</dd>
-          </div>
-          <div>
-            <dt>{isEv ? "实际电耗" : "实际油耗"}</dt>
-            <dd>
-              {data.consumption.average > 0 ? (
-                <>
-                  {num(data.consumption.average, 1)}
-                  <small> {unit}/100km</small>
-                </>
-              ) : (
-                "—"
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>每公里成本</dt>
-            <dd>{data.year.costPerKm > 0 ? <>{money(data.year.costPerKm, true)}<small>/km</small></> : "—"}</dd>
-          </div>
-          <div>
-            <dt>{isEv ? "最近电价" : "最近油价"}</dt>
-            <dd>{data.price.latestUnitPrice ? <>{money(data.price.latestUnitPrice, true)}<small>/{unit}</small></> : "—"}</dd>
-          </div>
-        </dl>
-        {data.consumption.hint && data.price.totalVolume > 0 && (
-          <p className="hero-hint">
-            <AlertTriangle size={14} />
-            {data.consumption.hint}
+    <div className="page-stack dashboard">
+      <header className="page-head">
+        <div>
+          <h1>用车概览</h1>
+          <p>
+            {[vehicle.nickname, vehicle.year && vehicle.year + " 款", vehicle.energyType].filter(Boolean).join(" · ")}
+            <button
+              aria-label="编辑车辆"
+              title="编辑车辆"
+              className="icon-button vehicle-edit"
+              type="button"
+              onClick={() => openEditor({ kind: "vehicle", vehicleId: vehicle.id })}
+            >
+              <Settings2 size={15} />
+            </button>
           </p>
-        )}
-      </section>
+        </div>
+        <section className="quick-row" aria-label="快速记录">
+          <button className="quick-chip tone-fuel" type="button" onClick={() => openEditor({ kind: "fuel" })}>
+            {isEv ? <Zap size={20} /> : <Fuel size={20} />}
+            <span>{isEv ? "充电" : "加油"}</span>
+          </button>
+          <button className="quick-chip tone-wash" type="button" onClick={() => openEditor({ kind: "wash" })}>
+            <Droplets size={20} />
+            <span>洗车</span>
+          </button>
+          <button
+            className="quick-chip tone-expense"
+            type="button"
+            onClick={() => openEditor({ kind: "expense", category: "maintenance" })}
+          >
+            <Wrench size={20} />
+            <span>保养</span>
+          </button>
+          <button className="quick-chip tone-expense" type="button" onClick={() => openEditor({ kind: "expense" })}>
+            <Receipt size={20} />
+            <span>费用</span>
+          </button>
+        </section>
+      </header>
 
-      <section className="quick-row" aria-label="快速记录">
-        <button className="quick-chip tone-fuel" type="button" onClick={() => openEditor({ kind: "fuel" })}>
-          {isEv ? <Zap size={20} /> : <Fuel size={20} />}
-          <span>{isEv ? "充电" : "加油"}</span>
-        </button>
-        <button className="quick-chip tone-wash" type="button" onClick={() => openEditor({ kind: "wash" })}>
-          <Droplets size={20} />
-          <span>洗车</span>
-        </button>
-        <button className="quick-chip tone-expense" type="button" onClick={() => openEditor({ kind: "expense", category: "maintenance" })}>
-          <Wrench size={20} />
-          <span>保养</span>
-        </button>
-        <button className="quick-chip tone-expense" type="button" onClick={() => openEditor({ kind: "expense" })}>
-          <Receipt size={20} />
-          <span>费用</span>
-        </button>
-      </section>
+      <dl className="metrics">
+        <div>
+          <dt>
+            <Wallet size={16} />近 30 天支出
+          </dt>
+          <dd>{money(data.month.total, true)}</dd>
+          <small>{data.month.recordCount} 笔记录</small>
+        </div>
+        <div>
+          <dt>
+            <Gauge size={16} />
+            总里程
+          </dt>
+          <dd>
+            {data.odometer.latest ? num(data.odometer.latest, 1) : "—"} <small>km</small>
+          </dd>
+          <small>
+            {data.odometer.dailyDistance ? "日均 " + num(data.odometer.dailyDistance, 1) + " km" : "以最高里程读数为准"}
+          </small>
+        </div>
+        <div>
+          <dt>
+            {isEv ? <Zap size={16} /> : <Fuel size={16} />}平均{isEv ? "电耗" : "油耗"}
+          </dt>
+          <dd>
+            {data.consumption.average ? num(data.consumption.average, 2) : "—"} <small>{unit}/100km</small>
+          </dd>
+          <small>{data.consumption.intervals.length ? data.consumption.intervals.length + " 个有效区间" : "暂无有效区间"}</small>
+        </div>
+        <div>
+          <dt>
+            <Route size={16} />
+            每公里成本
+          </dt>
+          <dd>
+            {data.year.distance ? money(data.year.costPerKm, true) : "—"} <small>/km</small>
+          </dd>
+          <small>近 12 个月 · 含全部费用</small>
+        </div>
+      </dl>
+      {data.consumption.hint && data.price.totalVolume > 0 && <p className="card-description">{data.consumption.hint}</p>}
 
       <div className="home-grid">
-        <section className="card">
+        <section className="card home-reminders">
           <header className="card-head">
             <h2>
               <BellRing size={17} />
@@ -155,21 +174,25 @@ export function HomePage() {
           {data.reminders.length === 0 ? (
             <div className="card-empty">
               <CalendarClock size={22} />
-              <p>暂无待办。记录保养、保险、年检时设置下次到期，这里就会提前提醒。</p>
-              <button className="button button-soft button-sm" type="button" onClick={() => openEditor({ kind: "expense", category: "insurance" })}>
+              <p>暂无待办</p>
+              <button
+                className="button button-soft button-sm"
+                type="button"
+                onClick={() => openEditor({ kind: "expense", category: "insurance" })}
+              >
                 添加保险 / 年检
               </button>
             </div>
           ) : (
             <ul className="reminder-list">
-              {data.reminders.slice(0, 5).map((reminder) => (
+              {data.reminders.map((reminder) => (
                 <ReminderItem key={reminder.id} reminder={reminder} />
               ))}
             </ul>
           )}
         </section>
 
-        <section className="card">
+        <section className="card home-spending">
           <header className="card-head">
             <h2>近 6 个月支出</h2>
             <button className="link-button" type="button" onClick={() => navigate("insights")}>
@@ -178,38 +201,46 @@ export function HomePage() {
           </header>
           <StackedBars
             data={data.months.map((month) => ({ ...month, label: shortMonth(month.month) }))}
-            format={(value) => money(value)}
-            height={150}
+            format={(value) => money(value, true)}
+            height={136}
             series={[
               { key: "fuel", label: isEv ? "充电" : "加油", color: categoryColors.fuel },
               { key: "wash", label: "洗车", color: categoryColors.wash },
               { key: "expense", label: "其他", color: categoryColors.expense },
             ]}
           />
+          {data.price.latestUnitPrice != null && (
+            <div className="price-foot">
+              <span>最近实付{isEv ? "电价" : "油价"}</span>
+              <strong>
+                {money(data.price.latestUnitPrice, true)}/{unit}
+              </strong>
+            </div>
+          )}
+        </section>
+
+        <section className="card home-recent">
+          <header className="card-head">
+            <h2>最近记录</h2>
+            {data.total > 0 && (
+              <button className="link-button" type="button" onClick={() => navigate("timeline")}>
+                全部 {data.total} 条 <ArrowRight size={14} />
+              </button>
+            )}
+          </header>
+          {data.recent.length === 0 ? (
+            <div className="card-empty">
+              <p>还没有用车记录</p>
+            </div>
+          ) : (
+            <ul className="timeline-list">
+              {data.recent.map((entry) => (
+                <TimelineRow entry={entry} key={entry.kind + entry.id} unit={unit} />
+              ))}
+            </ul>
+          )}
         </section>
       </div>
-
-      <section className="card">
-        <header className="card-head">
-          <h2>最近记录</h2>
-          {data.total > 0 && (
-            <button className="link-button" type="button" onClick={() => navigate("timeline")}>
-              全部 {data.total} 条 <ArrowRight size={14} />
-            </button>
-          )}
-        </header>
-        {data.recent.length === 0 ? (
-          <div className="card-empty">
-            <p>还没有记录。点击上方按钮记下第一笔，或按键盘 N。</p>
-          </div>
-        ) : (
-          <ul className="timeline-list">
-            {data.recent.map((entry) => (
-              <TimelineRow entry={entry} key={entry.id} unit={unit} />
-            ))}
-          </ul>
-        )}
-      </section>
     </div>
   );
 }

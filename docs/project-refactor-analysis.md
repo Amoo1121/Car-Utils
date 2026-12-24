@@ -1,6 +1,6 @@
 # Car Utils 项目实现分析与重构说明
 
-> 这是早期架构快照。项目现已加入 Docker SQLite 密码认证、HttpOnly 会话和按用户隔离的 Store；认证与持久化现状请以根目录 README 和 `docs/local-persistence.md` 为准。
+> 历史档案：以下是早期单文件原型的分析，不是当前架构或启动指南。现状见 [架构审查](architecture-review.md)、[README](../README.md) 和 [本地持久化](local-persistence.md)。
 
 本文档用于交给 ChatGPT 或其他开发助手做下一轮重构。目标不是继续在现有实现上堆功能，而是先把项目从“单文件原型”整理成可维护的车辆生活账本应用。
 

@@ -22,6 +22,7 @@ export type CreateServerOptions = {
   backupDir?: string;
   port?: number;
   runtime?: "native" | "docker" | "dev";
+  host?: string;
 };
 
 export function createServer(options: CreateServerOptions = {}) {
@@ -43,7 +44,7 @@ export function createServer(options: CreateServerOptions = {}) {
       reply.header("Access-Control-Allow-Credentials", "true");
       reply.header("Vary", "Origin");
     }
-    reply.header("Access-Control-Allow-Headers", "Content-Type, If-Match, If-None-Match, X-Car-Utils-Expected-Version");
+    reply.header("Access-Control-Allow-Headers", "Content-Type, If-Match, If-None-Match, X-Car-Utils-Expected-Version, X-Car-Utils-Account");
     reply.header("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS");
     reply.header("Access-Control-Expose-Headers", "X-Car-Utils-Store-Version, X-Car-Utils-Updated-At");
 
@@ -75,11 +76,11 @@ export function createServer(options: CreateServerOptions = {}) {
 
   registerAuthRoutes(app, authRepository);
   registerStoreRoutes(app, repository, authRepository);
-  registerProductLookupRoutes(app, options.productLookup ?? lookupProductMetadata);
+  registerProductLookupRoutes(app, options.productLookup ?? lookupProductMetadata, authRepository);
   registerSystemRoutes(app, authRepository, {
     backups,
     databasePath,
-    port: options.port,
+    port: options.host === "0.0.0.0" ? options.port : undefined,
     runtime: options.runtime ?? "dev",
   });
   if (options.staticDir) registerStaticRoutes(app, options.staticDir);
@@ -94,12 +95,13 @@ function resolveStaticDir() {
 }
 
 async function start() {
+  process.umask(0o077);
   const port = Number(process.env.PORT || 3001);
-  const host = process.env.HOST || "0.0.0.0";
+  const host = process.env.HOST || "127.0.0.1";
   const databasePath = resolveDatabasePath();
   const backupDir = process.env.CAR_UTILS_BACKUP_DIR || join(dirname(databasePath), "backups");
   const runtime = (process.env.CAR_UTILS_RUNTIME as CreateServerOptions["runtime"]) || "dev";
-  const app = createServer({ databasePath, backupDir, port, runtime, staticDir: resolveStaticDir() });
+  const app = createServer({ databasePath, backupDir, port, host, runtime, staticDir: resolveStaticDir() });
 
   const shutdown = async () => {
     await app.close();

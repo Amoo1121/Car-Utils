@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FuelRecord, Vehicle } from "../../store/types";
 import { calculateConsumption, calculateFuelPriceStats } from "../consumption";
+import { filterByPeriod, periodStart } from "../costAnalytics";
 
 const vehicle: Vehicle = {
   id: "v1",
@@ -32,6 +33,31 @@ function fuel(overrides: Partial<FuelRecord>): FuelRecord {
 }
 
 describe("calculateConsumption", () => {
+  it("counts every partial fill once, without attributing mixed fuel to one station", () => {
+    const result = calculateConsumption(vehicle, [
+      fuel({ odometer: 1000, fullTank: true }),
+      fuel({ odometer: 1200, fuelLevelBefore: 70, volume: 10 }),
+      fuel({ volume: 5, station: "Another" }),
+      fuel({ odometer: 1500, fullTank: true, volume: 20 }),
+    ]);
+    expect(result.intervals).toHaveLength(1);
+    expect(result.intervals[0]).toMatchObject({ method: "full_tank", distance: 500, consumed: 35, station: undefined });
+    expect(result.average).toBeCloseTo(7, 10);
+  });
+
+  it("does not bridge a missing reading with a gauge-only estimate", () => {
+    expect(calculateConsumption(vehicle, [
+      fuel({ odometer: 1000, fuelLevelAfter: 90 }),
+      fuel({ volume: 15 }),
+      fuel({ odometer: 1400, fuelLevelBefore: 30 }),
+    ]).intervals).toEqual([]);
+  });
+
+  it("includes both custom endpoints and anchors twelve months on month starts", () => {
+    expect(periodStart("12m", "2026-01-31")).toBe("2025-02-01");
+    const rows = ["2026-02-01", "2026-02-28", "2026-03-01"].map((date) => fuel({ date }));
+    expect(filterByPeriod(rows, { start: "2026-02-01", end: "2026-02-28" })).toEqual(rows.slice(0, 2));
+  });
   it("uses fuel gauge levels when the tank size is known", () => {
     const summary = calculateConsumption(vehicle, [
       fuel({ date: "2026-01-01", odometer: 1000, fuelLevelBefore: 20, fuelLevelAfter: 80 }),

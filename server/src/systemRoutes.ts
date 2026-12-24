@@ -29,9 +29,9 @@ export function registerSystemRoutes(
       version: APP_VERSION,
       runtime: options.runtime,
       startedAt,
-      databasePath: options.databasePath,
-      backupDirectory: options.backups?.directory ?? null,
-      backups: (options.backups?.list() ?? []).slice(0, 10),
+      databasePath: user.role === "admin" ? options.databasePath : null,
+      backupDirectory: user.role === "admin" ? options.backups?.directory ?? null : null,
+      backups: user.role === "admin" ? (options.backups?.list() ?? []).slice(0, 10) : [],
       lanUrls: options.port ? listLanUrls(options.port) : [],
     };
   });
@@ -39,6 +39,7 @@ export function registerSystemRoutes(
   app.post("/api/system/backups", async (request, reply) => {
     const user = requireAuthenticatedUser(request, reply, authRepository);
     if (!user) return;
+    if (user.role !== "admin") return reply.code(403).send({ error: "ADMIN_REQUIRED" });
     if (!options.backups) return reply.code(501).send({ error: "BACKUPS_DISABLED", message: "当前运行方式未启用自动备份。" });
 
     try {

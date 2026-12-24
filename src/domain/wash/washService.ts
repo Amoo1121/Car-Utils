@@ -234,6 +234,31 @@ export function buildWashProductUsages(products: WashProductUsageDraft[]): WashP
     });
 }
 
+export function changeWashUsage(row: WashProductUsageDraft, changes: Partial<WashProductUsageDraft>) {
+  const updated = { ...row, ...changes };
+  const inputs = ["usedAmount", "usedUnit", "purchasePrice", "capacity", "capacityUnit"] as const;
+  if (inputs.some((key) => updated[key] !== row[key])) updated.estimatedCost = "";
+  return updated;
+}
+
+export function validateWashDraft(draft: WashRecordDraft) {
+  if (!draft.date) return "请选择洗车日期";
+  const invalid = (value: string) => !Number.isFinite(Number(value)) || Number(value) < 0;
+  if ([draft.minutes, draft.cost, draft.waterElectricityCost, draft.locationCost, draft.laborCost].some(invalid)) {
+    return "用时和花费必须是非负数";
+  }
+  if (draft.washType === "diy") {
+    for (const row of draft.products) {
+      if (!row.name.trim()) return "请填写耗材名称，或移除空白耗材";
+      if ([row.capacity, row.usedAmount, row.purchasePrice].some(invalid)) return "耗材价格、容量和用量必须是非负数";
+      if (row.usedAmount && row.capacity && getSuggestedWashUsageUnit(row.usedUnit) !== getSuggestedWashUsageUnit(row.capacityUnit)) {
+        return row.name + " 的用量与容量单位不匹配";
+      }
+    }
+  }
+  return "";
+}
+
 export function resolveWashCost(draft: WashRecordDraft) {
   if (draft.washType !== "diy") return draft.cost ? Number(draft.cost) : 0;
 

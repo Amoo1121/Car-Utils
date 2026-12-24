@@ -36,15 +36,15 @@ function validOdometer(value: number | undefined) {
   return typeof value === "number" && value > 0 ? value : undefined;
 }
 
-export function fuelEntry(record: FuelRecord): TimelineEntry {
-  const parts = [`${formatNumber(record.volume, 2)} L`, `¥${formatNumber(paidUnitPrice(record), 2)}/L`];
+export function fuelEntry(record: FuelRecord, unit: "L" | "kWh" = "L"): TimelineEntry {
+  const parts = [`${formatNumber(record.volume, 2)} ${unit}`, `¥${formatNumber(paidUnitPrice(record), 2)}/${unit}`];
   if (record.station.trim()) parts.unshift(record.station.trim());
   return {
     kind: "fuel",
     id: record.id,
     date: record.date,
     amount: recordCost(record),
-    title: `加油 · ${record.fuelGrade || "未记录油品"}`,
+    title: unit === "kWh" ? `充电 · ${record.fuelGrade || "未记录方式"}` : `加油 · ${record.fuelGrade || "未记录油品"}`,
     subtitle: parts.join(" · "),
     odometer: validOdometer(record.odometer),
     deleted: isDeleted(record),
@@ -93,6 +93,7 @@ export function expenseEntry(record: ExpenseRecord): TimelineEntry {
 }
 
 export type TimelineFilter = {
+  unit?: "L" | "kWh";
   kinds?: TimelineKind[];
   query?: string;
   deleted?: boolean;
@@ -105,7 +106,7 @@ export function buildTimeline(
   const kinds = new Set(filter.kinds?.length ? filter.kinds : ["fuel", "wash", "expense"]);
   const wantDeleted = Boolean(filter.deleted);
   const entries: TimelineEntry[] = [
-    ...(kinds.has("fuel") ? records.fuelRecords.map(fuelEntry) : []),
+    ...(kinds.has("fuel") ? records.fuelRecords.map((record) => fuelEntry(record, filter.unit)) : []),
     ...(kinds.has("wash") ? records.washRecords.map(washEntry) : []),
     ...(kinds.has("expense") ? records.expenseRecords.map(expenseEntry) : []),
   ];
@@ -146,7 +147,7 @@ const csvHeader = ["类型", "日期", "标题", "说明", "金额", "里程"];
 export function timelineToCsv(entries: TimelineEntry[]) {
   const kindLabel: Record<TimelineKind, string> = { fuel: "加油", wash: "洗车", expense: "费用" };
   const rows = entries.map((entry) => [
-    kindLabel[entry.kind],
+    entry.kind === "fuel" && entry.title.startsWith("充电") ? "充电" : kindLabel[entry.kind],
     entry.date,
     entry.title,
     entry.subtitle,
@@ -158,6 +159,6 @@ export function timelineToCsv(entries: TimelineEntry[]) {
 
 function escapeCsv(value: string) {
   // Prevent spreadsheet formula injection and quote when needed.
-  const safe = /^[=+\-@]/.test(value) && !/^-?\d/.test(value) ? `'${value}` : value;
-  return /[",\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+  const safe = /^\s*[=+\-@]/.test(value) && !/^-?\d+(\.\d+)?$/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
