@@ -278,6 +278,7 @@ function writeLaunchAgent() {
     CAR_UTILS_STATIC_DIR: join(PROJECT_DIR, "dist"),
     AUTH_SESSION_DAYS: env.AUTH_SESSION_DAYS || "30",
     AUTH_COOKIE_SECURE: env.AUTH_COOKIE_SECURE || "false",
+    CAR_UTILS_REMOTE_HOST: env.CAR_UTILS_REMOTE_HOST || "",
     ...(env.AUTH_PASSWORD_PEPPER ? { AUTH_PASSWORD_PEPPER: env.AUTH_PASSWORD_PEPPER } : {}),
   };
   const plist = `<?xml version="1.0" encoding="UTF-8"?>

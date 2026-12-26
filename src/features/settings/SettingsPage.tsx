@@ -173,7 +173,7 @@ function DataSection() {
         </div>
       </SettingsCard>
 
-      {session.authUser?.role === "admin" && <SettingsCard
+      {session.authUser?.role === "admin" && !session.authUser.remote && <SettingsCard
         description={system?.backupDirectory ? <>每 24 小时检查并创建快照，自动和手动快照共保留最近 30 份。位置：<span className="mono">{system.backupDirectory}</span></> : system ? "当前运行方式未启用自动快照，请定期导出 JSON。" : "暂未获取备份信息。"}
         icon={<Database size={17} />}
         title="自动备份"

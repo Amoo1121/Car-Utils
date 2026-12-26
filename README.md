@@ -83,7 +83,7 @@ scripts/        car-utils.mjs：安装 launchd 服务、生成 .app、迁移旧�
 - 每个账户拥有独立的 Store；密码使用 scrypt 加盐哈希，会话为 HttpOnly Cookie。
 - 「本机已保存」表示账本服务已确认，**不表示已同步云端**。已登录页面遇到断连会尝试写浏览器备份，恢复后合并；数据库和浏览器都失败时，先导出 JSON，勿关闭窗口。冷启动仍需后端验证会话。
 - 「设置 → 数据与备份」可预览、合并当前账户的 JSON；管理员还可创建全库快照。「记录」可按类型、关键词和日期筛选并导出 CSV。
-- 手机访问需显式启用可信局域网，CloudBase 是可选的手动加密同步，不能代替登录后端。见 [同步规则](docs/sync-strategy.md) 和 [iPhone 指南](docs/iphone-cloudbase-guide.md)。
+- 外出时可用 [Cloudflare Access + Tunnel](docs/private-apps.md) 从 Safari 访问 Mac，无需开启局域网监听。局域网直连见 [iPhone 指南](docs/iphone-cloudbase-guide.md)。CloudBase 是可选的[手动加密同步](docs/sync-strategy.md)，不能代替登录后端。
 
 联网查找耗材资料时只发送你输入的品牌和名称，不发送车辆、账户或记录数据；候选资料需要你确认后才会写入。
 
@@ -101,6 +101,6 @@ scripts/        car-utils.mjs：安装 launchd 服务、生成 .app、迁移旧�
 4. 小票应付与升数乘单价相差约一分钱以内时以小票为准，差距更大时需选择使用小票或按单价计算，实付金额独立保留。核对数据后点「确认保存」。
 5. 发现疑似重复时可编辑原记录，或选择「只补空缺」补充原记录缺少的里程和油位。识别结果可能出错，尤其是截断、模糊或不同版式的订单，未确认的内容不会自动记账。
 
-识别使用 **运行账本服务的 Mac** 上的 Apple Vision，需登录。服务在内存中处理单张图，不把图片或整段识别文字存入账本，不调用第三方识别服务。手机访问时图片会发到该 Mac，请仅在可信网络使用。Docker/Linux 服务不提供识别，仍可手动记账。
+识别使用 **运行账本服务的 Mac** 上的 Apple Vision，需登录。服务在内存中处理单张图，不把图片或整段识别文字存入账本，不调用第三方识别服务。手机访问时图片会发到该 Mac；外网模式下 HTTPS 流量经过 Cloudflare，局域网直连请仅在可信网络使用。Docker/Linux 服务不提供识别，仍可手动记账。
 
 Mac 上升级后运行 `npm run app:restart` 并刷新页面。构建时若提示找不到 Swift，先用 `xcode-select --install` 安装命令行工具，完成后重新构建。

@@ -12,6 +12,7 @@ import { SQLiteStoreRepository } from "./storeRepository.js";
 import { registerStoreRoutes } from "./storeRoutes.js";
 import { registerSystemRoutes } from "./systemRoutes.js";
 import { registerFuelOCRRoutes } from "./fuelOCRRoutes.js";
+import { restrictTunnel } from "./remoteAccess.js";
 
 export type CreateServerOptions = {
   databasePath?: string;
@@ -39,6 +40,7 @@ export function createServer(options: CreateServerOptions = {}) {
 
   app.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "no-store");
+    if (restrictTunnel(request, reply)) return reply;
     const configuredOrigin = process.env.CORS_ORIGIN;
     if (configuredOrigin && request.headers.origin === configuredOrigin) {
       reply.header("Access-Control-Allow-Origin", configuredOrigin);

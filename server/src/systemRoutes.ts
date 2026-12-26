@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { requireAuthenticatedUser } from "./authRoutes.js";
 import type { SQLiteAuthRepository } from "./authRepository.js";
 import type { BackupManager } from "./backup.js";
+import { isTunnelRequest } from "./remoteAccess.js";
 
 export const APP_VERSION = "2.0.0";
 
@@ -25,6 +26,9 @@ export function registerSystemRoutes(
     const user = requireAuthenticatedUser(request, reply, authRepository);
     if (!user) return;
 
+    if (isTunnelRequest(request)) {
+      return { version: APP_VERSION, runtime: options.runtime, startedAt, databasePath: null, backupDirectory: null, backups: [], lanUrls: [] };
+    }
     return {
       version: APP_VERSION,
       runtime: options.runtime,

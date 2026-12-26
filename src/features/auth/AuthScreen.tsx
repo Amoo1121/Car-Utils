@@ -55,7 +55,7 @@ export function AuthScreen({
           </div>
         </div>
         <h2>{mode === "login" ? "欢迎回来" : "创建账户"}</h2>
-        <Segmented
+        {["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) && <Segmented
           label="登录或注册"
           options={[
             { value: "login", label: "登录" },
@@ -63,7 +63,7 @@ export function AuthScreen({
           ]}
           value={mode}
           onChange={changeMode}
-        />
+        />}
         <form className="editor-form" onSubmit={submit}>
           {mode === "register" && (
             <TextField autoComplete="name" label="昵称" maxLength={60} placeholder="怎么称呼你" required value={displayName} onChange={setDisplayName} />

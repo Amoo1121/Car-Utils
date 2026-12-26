@@ -2,6 +2,7 @@ export type AuthRole = "admin" | "user";
 export type AuthStatus = "active" | "disabled";
 
 export type AuthUser = {
+  remote?: boolean;
   id: string;
   email: string;
   displayName: string;

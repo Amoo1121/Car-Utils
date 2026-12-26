@@ -16,6 +16,43 @@ function createTempDatabasePath() {
   };
 }
 
+test("tunnel requests stay restricted even when forwarded from loopback", async (t) => {
+  const { directory, databasePath } = createTempDatabasePath();
+  const prior = process.env.CAR_UTILS_REMOTE_HOST;
+  const app = createServer({ databasePath, logger: false, backupDir: join(directory, "backups") });
+  t.after(async () => {
+    if (prior === undefined) delete process.env.CAR_UTILS_REMOTE_HOST;
+    else process.env.CAR_UTILS_REMOTE_HOST = prior;
+    await app.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const host = "car.example.test";
+  const proxy = { host, "cf-ray": "example", "x-forwarded-proto": "https", origin: "https://" + host };
+  delete process.env.CAR_UTILS_REMOTE_HOST;
+  assert.equal((await app.inject({ url: "/api/health", headers: proxy })).statusCode, 403);
+  process.env.CAR_UTILS_REMOTE_HOST = host;
+  await registerTestUser(app);
+  const login = { method: "POST" as const, url: "/api/auth/login", payload: {email:"amoo@example.com",password:"StrongPass123"} };
+  for (const override of [{origin:"https://other.example.test"}, {host:"localhost"}, {"x-forwarded-proto":"http"}]) {
+    assert.equal((await app.inject({...login,headers:{...proxy,...override}})).statusCode,403);
+  }
+  assert.equal((await app.inject({ url: "/api/store", headers: proxy })).statusCode, 401);
+  assert.equal((await app.inject({ method: "POST", url: "/api/fuel/recognize", headers: proxy })).statusCode, 401);
+  const signed = await app.inject({ ...login, headers:proxy });
+  assert.equal(signed.statusCode, 200);
+  assert.equal(signed.json().user.remote, true);
+  const cookie = String(signed.headers["set-cookie"]);
+  assert.match(cookie, /; Secure/);
+  const headers = { ...proxy, cookie:cookie.split(";")[0] };
+  for (const url of ["/api/auth/register", "/api/system/backups"]) {
+    assert.equal((await app.inject({ method:"POST",url,headers })).statusCode,403);
+  }
+  assert.equal((await app.inject({ url:"/api/admin/users",headers })).statusCode,403);
+  assert.equal((await app.inject({ url:"/api/system",headers })).json().databasePath,null);
+  assert.equal((await app.inject({ method:"PUT",url:"/api/store",headers,payload:{schemaVersion:1} })).statusCode,200);
+  assert.equal((await app.inject({ url:"/api/store",headers })).json().schemaVersion,1);
+});
+
 test("GET /api/health returns ok", async (t) => {
   const { directory, databasePath } = createTempDatabasePath();
   t.after(() => rmSync(directory, { recursive: true, force: true }));

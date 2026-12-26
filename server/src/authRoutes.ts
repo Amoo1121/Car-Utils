@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { isTunnelRequest } from "./remoteAccess.js";
 import {
   AuthConflictError,
   AuthValidationError,
@@ -15,6 +16,7 @@ type ProfileBody = { email?: string; displayName?: string; currentPassword?: str
 type PasswordBody = { currentPassword?: string; newPassword?: string };
 
 export function isLocalSetup(request: FastifyRequest) {
+  if (isTunnelRequest(request)) return false;
   // Compose proxies requests via nginx. Only a loopback-only publication is local.
   return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.ip) ||
     (process.env.CAR_UTILS_RUNTIME === "docker" && process.env.CAR_UTILS_PUBLIC_HOST === "127.0.0.1");
@@ -58,7 +60,7 @@ export function registerAuthRoutes(app: FastifyInstance, repository: SQLiteAuthR
       failedLogins.delete(key);
       const session = repository.createSession(user.id);
       setSessionCookie(reply, session.token, session.expiresAt);
-      return { user };
+      return { user: isTunnelRequest(request) ? { ...user, remote: true } : user };
     } catch (error) {
       return sendAuthError(reply, error);
     }
@@ -67,7 +69,7 @@ export function registerAuthRoutes(app: FastifyInstance, repository: SQLiteAuthR
   app.get("/api/auth/session", async (request, reply) => {
     const user = getAuthenticatedUser(request, repository);
     if (!user) return reply.code(401).send({ error: "AUTH_REQUIRED" });
-    return { user };
+    return { user: isTunnelRequest(request) ? { ...user, remote: true } : user };
   });
 
   app.post("/api/auth/logout", async (request, reply) => {
@@ -164,7 +166,7 @@ function readSessionToken(request: FastifyRequest) {
 
 function setSessionCookie(reply: FastifyReply, token: string, expiresAt: number) {
   const maxAge = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
-  const secure = process.env.AUTH_COOKIE_SECURE === "true" ? "; Secure" : "";
+  const secure = isTunnelRequest(reply.request) || process.env.AUTH_COOKIE_SECURE === "true" ? "; Secure" : "";
   reply.header(
     "Set-Cookie",
     `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`,
@@ -172,7 +174,7 @@ function setSessionCookie(reply: FastifyReply, token: string, expiresAt: number)
 }
 
 function clearSessionCookie(reply: FastifyReply) {
-  reply.header("Set-Cookie", `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  setSessionCookie(reply, "", 0);
 }
 
 function sendAuthError(reply: FastifyReply, error: unknown) {

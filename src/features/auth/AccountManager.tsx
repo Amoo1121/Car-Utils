@@ -32,7 +32,7 @@ export function AccountManager({
   }, [user.displayName, user.email]);
 
   useEffect(() => {
-    if (user.role !== "admin") return;
+    if (user.role !== "admin" || user.remote) return;
     let mounted = true;
     authRepository
       .listUsers()
@@ -48,7 +48,7 @@ export function AccountManager({
     return () => {
       mounted = false;
     };
-  }, [user.role]);
+  }, [user.role, user.remote]);
 
   async function saveProfile(event: FormEvent) {
     event.preventDefault();
@@ -99,6 +99,13 @@ export function AccountManager({
     }
   }
 
+  if (user.remote) {
+    return <section className="card">
+      <h2>{user.displayName}</h2>
+      <p>{user.email}</p>
+      <p className="card-sub">请在运行 Car Utils 的 Mac 上管理账户和密码。</p>
+    </section>;
+  }
   return (
     <>
       <section className="card account-identity">
