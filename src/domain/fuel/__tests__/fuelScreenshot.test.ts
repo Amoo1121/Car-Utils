@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { gradeOptionsFor, matchGrade } from "../fuelGrades";
 import type { FuelRecord } from "../../store/types";
 import { fuelDiscount, updateFuelPricing } from "../fuelDraft";
 import { buildFuelRecord, createFuelDraft } from "../fuelService";
@@ -41,6 +42,14 @@ const level = (time: string, value: number) =>
   ]);
 
 describe("screenshot readings", () => {
+  it("matches regular grades without merging brands or offering deleted products", () => {
+    const options = gradeOptionsFor([{ fuelGrade: "自定义", deletedAt: 100 } as FuelRecord]);
+    expect(matchGrade("98号车用汽油（VIB）", options)).toBe("98#");
+    expect(matchGrade("爱跑 98", options)).toBe("爱跑98号车用汽油（VIB）");
+    expect(matchGrade("其他品牌98", options)).toBe("");
+    expect(matchGrade("自定义", options)).toBe("");
+  });
+
   it.each([
     [0, 1],
     [0.3, 0.65],
@@ -52,7 +61,7 @@ describe("screenshot readings", () => {
     expect(result.orders).toHaveLength(2);
     expect(result.orders[0]).toMatchObject({
       station: "示例加油站",
-      fuelGrade: "爱跑98",
+      fuelGrade: "爱跑98号车用汽油（VIB）",
       paidAmount: "303.30",
       date: "2026-02-18",
       time: "10:15:30",
@@ -110,7 +119,7 @@ describe("screenshot readings", () => {
     const { draft } = scanDraft([orders], order, order, true);
     const record = { ...buildFuelRecord("v", draft), id: "one", userId: "user" };
     expect(record).toMatchObject({ totalCost: 376.74, originalAmount: 376.74, discountAmount: 73.44 });
-    const edit = createFuelDraft(record, ["爱跑98"]);
+    const edit = createFuelDraft(record, ["爱跑98号车用汽油（VIB）"]);
     expect(fuelDiscount(edit)).toBe("73.44");
     const changed = updateFuelPricing(edit, "pricePerUnit", "10.50", "paid", "");
     expect(buildFuelRecord("v", changed)).toMatchObject({ originalAmount: undefined, discountAmount: 82.26 });

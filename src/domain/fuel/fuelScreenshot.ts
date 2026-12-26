@@ -1,4 +1,5 @@
 import type { FuelRecord } from "../store/types";
+import { canonicalGrade } from "./fuelGrades";
 import { isDeleted, recordCost } from "../store/utils";
 import { createEmptyFuelDraft, type FuelRecordDraft } from "./fuelService";
 
@@ -99,9 +100,15 @@ function timestamp(line: string) {
 }
 
 function grade(text: string) {
-  const gas = text.match(/(?:^|[^\d.])(爱跑)?(92|95|98|101)(?:号|#|汽油|(?=实付)|$)/);
-  if (gas) return gas[1] ? gas[1] + gas[2] : gas[2] + "#";
-  return text.match(/(-?\d+)号?柴油/)?.[1]?.concat("#柴油") ?? "";
+  const name = text.replace(/^(?:油品名称|油品|商品名称|品名)[:：]?/, "").split(/实付|实际支付|支付金额|实收|单价|数量/)[0];
+  const gas = name.match(/^([\p{Script=Han}A-Za-z]{0,16})(92|95|98|101)(?:号|#)?(?:车用汽油|汽油)?(?:\([^)]+\))?$/u);
+  if (gas) {
+    if (!gas[1] || gas[1] === "汽油") return gas[2] + "#";
+    return canonicalGrade(name);
+  }
+  const diesel = name.match(/^(-?\d+)[号#]?(?:车用)?柴油/);
+  if (diesel) return diesel[1] + "#柴油";
+  return /^(?:油品名称|油品|商品名称|品名)[:：]/.test(text) ? name : "";
 }
 
 const stationPattern = /(?:加油站|能源站|加能站|油站|油站名称[:：]|站点名称[:：])/;

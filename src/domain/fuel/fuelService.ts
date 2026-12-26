@@ -1,5 +1,6 @@
 import type { FuelRecord, Store, User } from "../store/types";
 import { listedTotal } from "./fuelDraft";
+import { canonicalGrade } from "./fuelGrades";
 import {
   makeFallbackId,
   restoreEntity,
@@ -81,7 +82,7 @@ export function buildFuelRecord(vehicleOrRecord: string | Pick<FuelRecord, "vehi
     odometer: draft.odometer ? Number(draft.odometer) : undefined,
     volume,
     pricePerUnit,
-    fuelGrade,
+    fuelGrade: canonicalGrade(fuelGrade),
     paidAmount: draft.paidAmount ? Number(draft.paidAmount) : undefined,
     fuelLevelBefore: draft.fuelLevelBefore ? Number(draft.fuelLevelBefore) : undefined,
     fuelLevelAfter: draft.fuelLevelAfter ? Number(draft.fuelLevelAfter) : undefined,

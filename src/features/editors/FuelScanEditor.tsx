@@ -11,9 +11,10 @@ import {
   type FuelRecordDraft,
 } from "../../domain/fuel/fuelService";
 import { previousOdometer } from "../../domain/vehicle/odometer";
-import { recordCost, type FuelRecord } from "../../shared/carData";
+import { fuelGrades, recordCost, type FuelRecord } from "../../shared/carData";
+import { gradeOptionsFor, matchGrade } from "../../domain/fuel/fuelGrades";
 import { FuelScreenshots, useFuelScreenshots } from "../fuel/FuelScreenshots";
-import { ChipGroup, NumberField, TextField, Toggle } from "../../ui/fields";
+import { ChipGroup, NumberField, SelectField, TextField, Toggle } from "../../ui/fields";
 import { km, money } from "../../ui/format";
 import { Sheet } from "../../ui/Sheet";
 
@@ -34,6 +35,17 @@ export function FuelScanEditor({ onClose }: { onClose: () => void }) {
   const targetDate = edits.date ?? dateFilter;
   const review = scanDraft(scans, order, preferred, full, targetDate);
   const draft = { ...review.draft, ...edits };
+  const grades = useMemo(() => gradeOptionsFor(fuelRecords, vehicle?.energyType), [fuelRecords, vehicle?.energyType]);
+  const matched = matchGrade(draft.fuelGrade, grades);
+  const choices = matched && matched !== "其他" && !grades.includes(matched) ? [...grades, matched] : grades;
+  const custom = draft.fuelGrade === "其他" || Boolean(draft.fuelGrade && !matched);
+  if (custom && draft.fuelGrade !== "其他") {
+    draft.customFuelGrade = draft.fuelGrade;
+    draft.fuelGrade = "其他";
+  } else if (matched) {
+    draft.fuelGrade = matched;
+  }
+  const reuse = custom ? matchGrade(draft.customFuelGrade, grades) : "";
   draft.fullTank = Number(draft.fuelLevelAfter) === 100;
   const hasEdits = Object.keys(edits).length > 0;
   const useful = Boolean(orders.length || review.odometers.length || review.levels.length);
@@ -69,6 +81,7 @@ export function FuelScanEditor({ onClose }: { onClose: () => void }) {
   }
 
   const errors = validateFuelDraft(draft);
+  if (custom && !draft.customFuelGrade.trim()) errors.customFuelGrade = "请输入油品名称或选择已有油品";
   if (!draft.paidAmount.trim()) errors.paidAmount = "请核对实付金额";
   if (draft.odometer && (!Number.isFinite(Number(draft.odometer)) || Number(draft.odometer) < 0)) errors.odometer = "里程无效";
   const duplicates = possibleDuplicates(draft, fuelRecords, vehicleId);
@@ -122,7 +135,7 @@ export function FuelScanEditor({ onClose }: { onClose: () => void }) {
     }
     if (warnings.length && !window.confirm(warnings.join("\n") + "\n仍按当前数据保存吗？")) return;
     if (duplicates.length && !window.confirm("已存在相似的加油记录，确定再新增一笔吗？")) return;
-    const input = buildFuelRecord(vehicleId, draft);
+    const input = buildFuelRecord(vehicleId, reuse ? { ...draft, fuelGrade: reuse } : draft);
     if (mutate((store, user) => addFuelRecordToStore(store, user, input), "已记录加油 " + money(paid, true))) onClose();
   }
 
@@ -296,12 +309,6 @@ export function FuelScanEditor({ onClose }: { onClose: () => void }) {
             <div className="scan-details">
               <TextField label="加油站" placeholder="选填" value={draft.station} onChange={(station) => edit({ station })} />
               <TextField
-                label="油品"
-                placeholder="未识别"
-                value={draft.fuelGrade}
-                onChange={(fuelGrade) => edit({ fuelGrade })}
-              />
-              <TextField
                 label="日期"
                 type="date"
                 error={error("date")}
@@ -309,6 +316,25 @@ export function FuelScanEditor({ onClose }: { onClose: () => void }) {
                 value={draft.date}
                 onChange={(date) => edit({ date })}
               />
+              <SelectField
+                fieldClassName="scan-grade"
+                label="油品"
+                value={draft.fuelGrade}
+                options={[
+                  { value: "", label: "未指定（选填）" },
+                  ...choices.map(value => ({ value, label: value + (fuelGrades.includes(value) ? " · 预设" : " · 历史") })),
+                  { value: "其他", label: "＋ 新增油品" },
+                ]}
+                onChange={(fuelGrade) => edit({ fuelGrade, customFuelGrade: "" })}
+              />
+              {custom && <TextField
+                fieldClassName="scan-grade"
+                label="新油品名称"
+                value={draft.customFuelGrade}
+                error={error("customFuelGrade")}
+                hint={reuse ? "将使用已有油品：" + reuse : "保存后可在这辆车的油品列表中选用"}
+                onChange={(customFuelGrade) => edit({ fuelGrade: "其他", customFuelGrade })}
+              />}
             </div>
             <div className="scan-pricing">
               <NumberField

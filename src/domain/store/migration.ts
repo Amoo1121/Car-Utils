@@ -1,4 +1,5 @@
 import { DATA_SCHEMA_VERSION, emptyStore } from "./constants";
+import { canonicalGrade } from "../fuel/fuelGrades";
 import type {
   BaseEntity,
   CarUtilsBackup,
@@ -208,6 +209,7 @@ function migrateFuelRecord(value: FuelRecord, deviceId: string, fallbackTime: nu
   return {
     ...value,
     type: "fuel",
+    fuelGrade: typeof value.fuelGrade === "string" ? canonicalGrade(value.fuelGrade) : value.fuelGrade,
     userId: userIdMap.get(value.userId) ?? value.userId,
     date: value.date || today(),
     volume,

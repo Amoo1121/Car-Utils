@@ -12,7 +12,8 @@ export const vehiclePresets = [
   { brand: "Li Auto", model: "L7", energyType: "增程" as EnergyType, tankSize: 65, batterySize: 42 },
 ];
 
-export const fuelGrades = ["92#", "95#", "98#", "爱跑98", "0#柴油", "其他"];
+export const AIPAO_98 = "爱跑98号车用汽油（VIB）";
+export const fuelGrades = ["92#", "95#", "98#", AIPAO_98, "0#柴油", "其他"];
 
 export const emptyStore: Store = {
   users: [],

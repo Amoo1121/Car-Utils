@@ -112,7 +112,7 @@ describe("fuelService", () => {
     expect(buildFuelRecord("vehicle_1", draft)).toMatchObject({
       vehicleId: "vehicle_1",
       odometer: 1234.5,
-      fuelGrade: "爱跑98",
+      fuelGrade: "爱跑98号车用汽油（VIB）",
       volume: 30,
       pricePerUnit: 9,
       paidAmount: 260,

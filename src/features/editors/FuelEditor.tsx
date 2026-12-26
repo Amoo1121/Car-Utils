@@ -13,7 +13,8 @@ import {
 import { estimateOdometer, previousOdometer } from "../../domain/vehicle/odometer";
 import { estimateFuelOdometer } from "../../domain/fuel/estimateFuelOdometer";
 import { fuelDiscount, listedTotal, paymentAfterDiscount, updateFuelFullTank, updateFuelLevelAfter, updateFuelPricing, type FuelPricingMode } from "../../domain/fuel/fuelDraft";
-import { filterActive, fuelGrades, type FuelRecord } from "../../shared/carData";
+import { filterActive, type FuelRecord } from "../../shared/carData";
+import { gradeOptionsFor } from "../../domain/fuel/fuelGrades";
 import { useWorkspace } from "../../app/workspace";
 import { ChipGroup, Field, GaugeField, NumberField, TextField, Toggle } from "../../ui/fields";
 import { km, money, num, parseNumber, trimNumber } from "../../ui/format";
@@ -32,14 +33,7 @@ export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: 
 
   const activeFuel = useMemo(() => filterActive(fuelRecords), [fuelRecords]);
   // Grades sorted by how often this vehicle used them; the most used one is the default.
-  const gradeOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    activeFuel.forEach((record) => record.fuelGrade && counts.set(record.fuelGrade, (counts.get(record.fuelGrade) ?? 0) + 1));
-    const known = isEv ? ["快充", "慢充", "家充"] : fuelGrades.filter((grade) => grade !== "其他" && !grade.includes("柴油"));
-    const diesel = vehicle?.energyType === "柴油" ? ["0#柴油"] : [];
-    const all = [...new Set([...counts.keys(), ...diesel, ...known])].filter((grade) => grade !== "其他");
-    return all.sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0)).slice(0, 6);
-  }, [activeFuel, isEv, vehicle?.energyType]);
+  const gradeOptions = useMemo(() => gradeOptionsFor(activeFuel, vehicle?.energyType).slice(0, 6), [activeFuel, vehicle?.energyType]);
 
   const [initial] = useState<FuelRecordDraft>(() => {
     if (existing) {
