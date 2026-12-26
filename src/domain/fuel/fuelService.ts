@@ -1,4 +1,5 @@
 import type { FuelRecord, Store, User } from "../store/types";
+import { listedTotal } from "./fuelDraft";
 import {
   makeFallbackId,
   restoreEntity,
@@ -18,6 +19,7 @@ export type FuelRecordDraft = {
   volume: string;
   pricePerUnit: string;
   paidAmount: string;
+  originalAmount?: number;
   fuelLevelBefore: string;
   fuelLevelAfter: string;
   station: string;
@@ -57,6 +59,7 @@ export function createFuelDraft(record: FuelRecord, fuelGrades: string[]): FuelR
     volume: String(record.volume),
     pricePerUnit: String(record.pricePerUnit),
     paidAmount: record.paidAmount != null ? String(record.paidAmount) : "",
+    originalAmount: record.originalAmount === record.totalCost ? record.originalAmount : undefined,
     fuelLevelBefore: record.fuelLevelBefore != null ? String(record.fuelLevelBefore) : "",
     fuelLevelAfter: record.fuelLevelAfter != null ? String(record.fuelLevelAfter) : "",
     station: record.station,
@@ -69,7 +72,7 @@ export function buildFuelRecord(vehicleOrRecord: string | Pick<FuelRecord, "vehi
   const vehicleId = typeof vehicleOrRecord === "string" ? vehicleOrRecord : vehicleOrRecord.vehicleId;
   const volume = Number(draft.volume);
   const pricePerUnit = Number(draft.pricePerUnit);
-  const totalCost = volume * pricePerUnit;
+  const totalCost = listedTotal(draft);
   const fuelGrade = draft.fuelGrade === "其他" ? draft.customFuelGrade.trim() || "其他" : draft.fuelGrade;
 
   return {
@@ -83,6 +86,7 @@ export function buildFuelRecord(vehicleOrRecord: string | Pick<FuelRecord, "vehi
     fuelLevelBefore: draft.fuelLevelBefore ? Number(draft.fuelLevelBefore) : undefined,
     fuelLevelAfter: draft.fuelLevelAfter ? Number(draft.fuelLevelAfter) : undefined,
     totalCost,
+    originalAmount: draft.originalAmount,
     discountAmount: draft.paidAmount.trim() ? Math.max(0, Number((totalCost - Number(draft.paidAmount)).toFixed(2))) : undefined,
     station: draft.station.trim(),
     fullTank: draft.fullTank,
@@ -111,7 +115,7 @@ export function validateFuelDraft(draft: FuelRecordDraft): FuelDraftErrors {
 }
 
 export function resolveFuelDraftPaidAmount(draft: FuelRecordDraft) {
-  const totalCost = Number(draft.volume) * Number(draft.pricePerUnit);
+  const totalCost = listedTotal(draft);
   return draft.paidAmount ? Number(draft.paidAmount) : totalCost;
 }
 

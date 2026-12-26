@@ -23,6 +23,7 @@ import type { ThemePreference } from "./theme";
 
 export type EditorRequest =
   | { kind: "quick" }
+  | { kind: "fuelScan" }
   | { kind: "fuel"; recordId?: string }
   | { kind: "wash"; recordId?: string; washType?: WashType }
   | { kind: "expense"; recordId?: string; category?: ExpenseCategory; renewFromId?: string }

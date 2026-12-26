@@ -2,9 +2,16 @@ import type { FuelRecordDraft } from "./fuelService";
 
 export type FuelPricingMode = "paid" | "discount";
 
+/** Use the confirmed receipt total until the volume or listed price changes. */
+export function listedTotal(draft: FuelRecordDraft) {
+  return draft.originalAmount != null && Number.isFinite(draft.originalAmount) && draft.originalAmount > 0
+    ? draft.originalAmount
+    : Number(draft.volume) * Number(draft.pricePerUnit);
+}
+
 export function fuelDiscount(draft: FuelRecordDraft) {
   if (!draft.paidAmount.trim()) return "";
-  const total = Number(draft.volume) * Number(draft.pricePerUnit);
+  const total = listedTotal(draft);
   if (!draft.volume.trim() || !draft.pricePerUnit.trim()) return "";
   return String(Number(Math.max(0, total - Number(draft.paidAmount)).toFixed(2)));
 }
@@ -18,13 +25,14 @@ export function updateFuelPricing(
   discount: string,
 ): FuelRecordDraft {
   const next = { ...draft, [field]: value };
+  if (field !== "paidAmount" && Number(value) !== Number(draft[field])) next.originalAmount = undefined;
   if (field !== "paidAmount" && mode === "discount") next.paidAmount = paymentAfterDiscount(next, discount);
   return next;
 }
 
 export function paymentAfterDiscount(draft: FuelRecordDraft, discount: string) {
   if (!draft.volume.trim() || !draft.pricePerUnit.trim() || !discount.trim()) return "";
-  const paid = Number(draft.volume) * Number(draft.pricePerUnit) - Number(discount);
+  const paid = listedTotal(draft) - Number(discount);
   return Number.isFinite(paid) ? String(Number(paid.toFixed(2))) : "";
 }
 

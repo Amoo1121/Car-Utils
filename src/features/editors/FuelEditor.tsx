@@ -1,4 +1,4 @@
-import { AlertTriangle, Fuel, Zap } from "lucide-react";
+import { AlertTriangle, Fuel, ScanLine, Zap } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { calculateConsumption } from "../../domain/analytics/consumption";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../../domain/fuel/fuelService";
 import { estimateOdometer, previousOdometer } from "../../domain/vehicle/odometer";
 import { estimateFuelOdometer } from "../../domain/fuel/estimateFuelOdometer";
-import { fuelDiscount, paymentAfterDiscount, updateFuelFullTank, updateFuelLevelAfter, updateFuelPricing, type FuelPricingMode } from "../../domain/fuel/fuelDraft";
+import { fuelDiscount, listedTotal, paymentAfterDiscount, updateFuelFullTank, updateFuelLevelAfter, updateFuelPricing, type FuelPricingMode } from "../../domain/fuel/fuelDraft";
 import { filterActive, fuelGrades, type FuelRecord } from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
 import { ChipGroup, Field, GaugeField, NumberField, TextField, Toggle } from "../../ui/fields";
@@ -24,7 +24,7 @@ import { EditorFooter, submitOnModEnter } from "./EditorFooter";
 type MoneyField = "volume" | "pricePerUnit" | "paidAmount";
 
 export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: () => void }) {
-  const { vehicle, fuelRecords, allFuelRecords, washRecords, expenseRecords, mutate, remove } = useWorkspace();
+  const { vehicle, fuelRecords, allFuelRecords, washRecords, expenseRecords, mutate, remove, openEditor } = useWorkspace();
   const formId = useId();
   const existing = recordId ? fuelRecords.find((record) => record.id === recordId) : undefined;
   const isEv = vehicle?.energyType === "纯电";
@@ -91,8 +91,7 @@ export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: 
   }
 
   const volume = parseNumber(draft.volume) ?? 0;
-  const price = parseNumber(draft.pricePerUnit) ?? 0;
-  const listTotal = volume * price;
+  const listTotal = listedTotal(draft);
   const paid = parseNumber(draft.paidAmount) ?? listTotal;
   const discount = listTotal - paid;
   const discountError = pricingMode === "discount" && discountInput.trim()
@@ -162,6 +161,13 @@ export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: 
       onClose={onClose}
     >
       <form className="editor-form" id={formId} noValidate onKeyDown={submitOnModEnter} onSubmit={submit}>
+        {!existing && !isEv && (
+          <button className="button button-soft" type="button" onClick={() => {
+            if (!dirty || window.confirm("放弃当前草稿，改用截图记账？")) openEditor({ kind: "fuelScan" });
+          }}>
+            <ScanLine size={17} /> 截图记账
+          </button>
+        )}
         <section className="editor-hero">
           <NumberField
             data-autofocus

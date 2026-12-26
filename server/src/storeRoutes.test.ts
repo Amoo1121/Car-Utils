@@ -29,6 +29,23 @@ test("GET /api/health returns ok", async (t) => {
   assert.deepEqual(response.json(), { ok: true });
 });
 
+test("screenshot OCR requires a session, fails closed on bad images and never writes a ledger", async (t) => {
+  const { directory, databasePath } = createTempDatabasePath();
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const app = createServer({ databasePath, logger: false });
+  t.after(async () => app.close());
+  const request = (cookie = "") => app.inject({
+    method: "POST", url: "/api/fuel/recognize", payload: Buffer.from("not an image"),
+    headers: { "content-type": "application/octet-stream", cookie },
+  });
+  assert.equal((await request()).statusCode, 401);
+  const { cookie } = await registerTestUser(app);
+  const response = await request(cookie);
+  assert.ok([422, 503].includes(response.statusCode));
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal((await app.inject({ method: "GET", url: "/api/store", headers: { cookie } })).statusCode, 404);
+});
+
 test("Store and session responses are never HTTP-cacheable, including signed-out responses", async (t) => {
   const { directory, databasePath } = createTempDatabasePath();
   t.after(() => rmSync(directory, { recursive: true, force: true }));

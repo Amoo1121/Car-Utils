@@ -1,9 +1,10 @@
-import { Droplets, Fuel, Plus, Receipt, ShieldCheck, Wrench, Zap, ParkingSquare } from "lucide-react";
+import { Droplets, Fuel, Plus, Receipt, ScanLine, ShieldCheck, Wrench, Zap, ParkingSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useWorkspace, type EditorRequest } from "../../app/workspace";
 import { Sheet } from "../../ui/Sheet";
 import { ExpenseEditor } from "./ExpenseEditor";
 import { FuelEditor } from "./FuelEditor";
+import { FuelScanEditor } from "./FuelScanEditor";
 import { ProductEditor } from "./ProductEditor";
 import { VehicleEditor } from "./VehicleEditor";
 import { WashEditor } from "./WashEditor";
@@ -17,6 +18,8 @@ export function EditorHost() {
   switch (editor.kind) {
     case "quick":
       return <QuickAdd key={key} />;
+    case "fuelScan":
+      return <FuelScanEditor key={key} onClose={closeEditor} />;
     case "fuel":
       return <FuelEditor key={key} recordId={editor.recordId} onClose={closeEditor} />;
     case "wash":
@@ -41,6 +44,8 @@ function QuickAdd() {
     { label: "停车 / 通行", hint: "停车费、高速费", icon: <ParkingSquare size={22} />, tone: "expense", request: { kind: "expense", category: "parking" } },
     { label: "其他费用", hint: "维修、配件、罚款…", icon: <Receipt size={22} />, tone: "expense", request: { kind: "expense", category: "other" }, key: "E" },
   ];
+
+  if (!isEv) actions.unshift({ label: "截图记账", hint: "加油订单、油位与里程", icon: <ScanLine size={22} />, tone: "accent", request: { kind: "fuelScan" } });
 
   return (
     <Sheet icon={<Plus size={20} />} open subtitle={vehicle?.nickname} title="记一笔" onClose={closeEditor}>

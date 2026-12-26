@@ -11,6 +11,7 @@ import { registerStaticRoutes } from "./staticRoutes.js";
 import { SQLiteStoreRepository } from "./storeRepository.js";
 import { registerStoreRoutes } from "./storeRoutes.js";
 import { registerSystemRoutes } from "./systemRoutes.js";
+import { registerFuelOCRRoutes } from "./fuelOCRRoutes.js";
 
 export type CreateServerOptions = {
   databasePath?: string;
@@ -76,6 +77,7 @@ export function createServer(options: CreateServerOptions = {}) {
 
   registerAuthRoutes(app, authRepository);
   registerStoreRoutes(app, repository, authRepository);
+  registerFuelOCRRoutes(app, authRepository);
   registerProductLookupRoutes(app, options.productLookup ?? lookupProductMetadata, authRepository);
   registerSystemRoutes(app, authRepository, {
     backups,
