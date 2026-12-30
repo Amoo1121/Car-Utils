@@ -10,6 +10,8 @@ import {
   Fuel,
   Plus,
   Receipt,
+  ScanLine,
+  ChevronRight,
   Settings2,
   Wrench,
   Zap,
@@ -22,11 +24,10 @@ import { buildTimeline } from "../../domain/timeline/timeline";
 import { estimateOdometer } from "../../domain/vehicle/odometer";
 import { filterActive } from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
-import { StackedBars } from "../../ui/charts";
+import { MonthlySpendingChart } from "../../ui/charts";
 import { EmptyState } from "../../ui/EmptyState";
-import { money, num, shortMonth } from "../../ui/format";
+import { money, num } from "../../ui/format";
 import { TimelineRow } from "../timeline/TimelineRow";
-import { categoryColors } from "../../ui/palette";
 
 export function HomePage() {
   const workspace = useWorkspace();
@@ -97,6 +98,12 @@ export function HomePage() {
           </p>
         </div>
         <section className="quick-row" aria-label="快速记录">
+          {!isEv && (
+            <button className="quick-chip quick-scan" type="button" onClick={() => openEditor({ kind: "fuelScan" })}>
+              <ScanLine size={20} />
+              <span>截图记账</span>
+            </button>
+          )}
           <button className="quick-chip tone-fuel" type="button" onClick={() => openEditor({ kind: "fuel" })}>
             {isEv ? <Zap size={20} /> : <Fuel size={20} />}
             <span>{isEv ? "充电" : "加油"}</span>
@@ -123,15 +130,18 @@ export function HomePage() {
       <dl className="metrics">
         <div>
           <dt>
-            <Wallet size={16} />近 30 天支出
+            <button type="button" onClick={() => navigate("timeline", undefined, { period: "30d" })}>
+              <Wallet size={16} />近 30 天支出 <ChevronRight size={14} />
+            </button>
           </dt>
           <dd>{money(data.month.total, true)}</dd>
           <small>{data.month.recordCount} 笔记录</small>
         </div>
         <div>
           <dt>
-            <Gauge size={16} />
-            总里程
+            <button type="button" onClick={() => navigate("timeline")}>
+              <Gauge size={16} />总里程 <ChevronRight size={14} />
+            </button>
           </dt>
           <dd>
             {data.odometer.latest ? num(data.odometer.latest, 1) : "—"} <small>km</small>
@@ -142,17 +152,20 @@ export function HomePage() {
         </div>
         <div>
           <dt>
-            {isEv ? <Zap size={16} /> : <Fuel size={16} />}平均{isEv ? "电耗" : "油耗"}
+            <button type="button" onClick={() => navigate("insights", undefined, { period: "all" })}>
+              {isEv ? <Zap size={16} /> : <Fuel size={16} />}平均{isEv ? "电耗" : "油耗"} <ChevronRight size={14} />
+            </button>
           </dt>
           <dd>
             {data.consumption.average ? num(data.consumption.average, 2) : "—"} <small>{unit}/100km</small>
           </dd>
-          <small>{data.consumption.intervals.length ? data.consumption.intervals.length + " 个有效区间" : "暂无有效区间"}</small>
+          <small>{data.consumption.intervals.length ? "全部 · " + data.consumption.intervals.length + " 个区间" : "暂无有效区间"}</small>
         </div>
         <div>
           <dt>
-            <Route size={16} />
-            每公里成本
+            <button type="button" onClick={() => navigate("insights")}>
+              <Route size={16} />每公里成本 <ChevronRight size={14} />
+            </button>
           </dt>
           <dd>
             {data.year.distance ? money(data.year.costPerKm, true) : "—"} <small>/km</small>
@@ -163,7 +176,7 @@ export function HomePage() {
       {data.consumption.hint && data.price.totalVolume > 0 && <p className="card-description">{data.consumption.hint}</p>}
 
       <div className="home-grid">
-        <section className="card home-reminders">
+        <section className={"card home-reminders" + (!data.reminders.length ? " no-reminders" : "")}>
           <header className="card-head">
             <h2>
               <BellRing size={17} />
@@ -199,15 +212,11 @@ export function HomePage() {
               查看洞察 <ArrowRight size={14} />
             </button>
           </header>
-          <StackedBars
-            data={data.months.map((month) => ({ ...month, label: shortMonth(month.month) }))}
-            format={(value) => money(value, true)}
+          <MonthlySpendingChart
+            data={data.months}
+            isEv={isEv}
             height={136}
-            series={[
-              { key: "fuel", label: isEv ? "充电" : "加油", color: categoryColors.fuel },
-              { key: "wash", label: "洗车", color: categoryColors.wash },
-              { key: "expense", label: "其他", color: categoryColors.expense },
-            ]}
+            onDetail={(range) => navigate("timeline", undefined, range)}
           />
           {data.price.latestUnitPrice != null && (
             <div className="price-foot">

@@ -15,6 +15,7 @@ import { estimateFuelOdometer } from "../../domain/fuel/estimateFuelOdometer";
 import { fuelDiscount, listedTotal, paymentAfterDiscount, updateFuelFullTank, updateFuelLevelAfter, updateFuelPricing, type FuelPricingMode } from "../../domain/fuel/fuelDraft";
 import { filterActive, type FuelRecord } from "../../shared/carData";
 import { gradeOptionsFor } from "../../domain/fuel/fuelGrades";
+import { possibleDuplicates } from "../../domain/fuel/fuelScreenshot";
 import { useWorkspace } from "../../app/workspace";
 import { ChipGroup, Field, GaugeField, NumberField, TextField, Toggle } from "../../ui/fields";
 import { km, money, num, parseNumber, trimNumber } from "../../ui/format";
@@ -24,7 +25,11 @@ import { EditorFooter, submitOnModEnter } from "./EditorFooter";
 
 type MoneyField = "volume" | "pricePerUnit" | "paidAmount";
 
-export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: () => void }) {
+export function FuelEditor({ recordId, scannedDraft, onClose }: {
+  recordId?: string;
+  scannedDraft?: FuelRecordDraft;
+  onClose: () => void;
+}) {
   const { vehicle, fuelRecords, allFuelRecords, washRecords, expenseRecords, mutate, remove, openEditor } = useWorkspace();
   const formId = useId();
   const existing = recordId ? fuelRecords.find((record) => record.id === recordId) : undefined;
@@ -47,12 +52,12 @@ export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: 
       pricePerUnit: last ? String(last.pricePerUnit) : "",
     };
   });
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(existing ? initial : scannedDraft ?? initial);
   const [touched, setTouched] = useState(false);
   const [pricingMode, setPricingMode] = useState<FuelPricingMode>("paid");
   const [discountInput, setDiscountInput] = useState("");
   const [showGauge, setShowGauge] = useState(
-    () => Boolean(existing?.fuelLevelBefore != null || existing?.fuelLevelAfter != null) ||
+    () => Boolean(draft.fuelLevelBefore || draft.fuelLevelAfter) ||
       activeFuel.slice(0, 5).some((record) => record.fuelLevelBefore != null || record.fuelLevelAfter != null),
   );
   const errors = validateFuelDraft(draft);
@@ -112,7 +117,13 @@ export function FuelEditor({ recordId, onClose }: { recordId?: string; onClose: 
 
   function save(keepOpen: boolean) {
     setTouched(true);
-    if (!vehicle || Object.keys(errors).length > 0 || discountError) return;
+    if (!vehicle) return;
+    if (Object.keys(errors).length > 0 || discountError) {
+      requestAnimationFrame(() => document.getElementById(formId)?.querySelector<HTMLElement>("[aria-invalid=true]")?.focus());
+      return;
+    }
+    if (!existing && possibleDuplicates(draft, activeFuel, vehicle.id).length &&
+      !window.confirm("已存在相似的记录，确定再新增一笔吗？")) return;
     const input = buildFuelRecord(vehicle.id, draft);
     const ok = existing
       ? mutate((store, user) => updateFuelRecordInStore(store, user, existing.id, { ...stripEntity(existing), ...input }), "加油记录已更新")

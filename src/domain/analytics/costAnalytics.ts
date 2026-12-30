@@ -59,6 +59,14 @@ export function resolvePeriod(period: CostPeriod | DateRange, now = today()): Da
   return typeof period === "string" ? { start: periodStart(period, now), end: now } : period;
 }
 
+// A chart's first or last column can represent only part of a month.
+export function monthDetailRange(month: string, range = resolvePeriod("all")): DateRange {
+  const [year, number] = month.split("-").map(Number);
+  const first = month + "-01";
+  const last = month + "-" + new Date(year, number, 0).getDate();
+  return { start: first < range.start ? range.start : first, end: last > range.end ? range.end : last };
+}
+
 export function filterByPeriod<T extends { date: string }>(items: T[], period: CostPeriod | DateRange, now = today()) {
   const { start, end } = resolvePeriod(period, now);
   return items.filter((item) => item.date >= start && item.date <= end);

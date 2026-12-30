@@ -101,6 +101,16 @@
   position: relative;
   display: flex;
   align-items: center;
+  min-width: 0;
+}
+
+/* Use readable controls on phones without Safari zooming the sheet on focus. */
+@media (max-width: 640px) {
+  .field input, .field select, .field textarea, .autocomplete-field input,
+  .quick-date-input, .period-control input, .period-control select, .search-field input {
+    min-width: 0;
+    font-size: 16px;
+  }
 }
 
 .input-affix {
@@ -411,6 +421,8 @@
 
 /* ---------- Autocomplete (station field) ---------- */
 .autocomplete-field {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   position: relative;
   display: grid;
   gap: 6px;
@@ -423,6 +435,9 @@
 }
 
 .autocomplete-list {
+  max-height: 230px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   position: absolute;
   top: 100%;
   left: 0;
@@ -437,6 +452,7 @@
 }
 
 .autocomplete-option {
+  overflow-wrap: anywhere;
   display: grid;
   width: 100%;
   padding: 8px 10px;

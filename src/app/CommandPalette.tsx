@@ -1,4 +1,4 @@
-import { Car, Droplets, Fuel, Receipt, Search, Wrench } from "lucide-react";
+import { Car, Droplets, Fuel, Receipt, ScanLine, Search, Wrench } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { buildTimeline } from "../domain/timeline/timeline";
@@ -36,6 +36,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     const edit = (request: EditorRequest) => () => openEditor(request);
     const list: Command[] = [];
     if (vehicle) {
+      if (vehicle.energyType !== "纯电") {
+        list.push({ id: "scan-fuel", group: "快速记录", label: "截图记账", icon: <ScanLine size={16} />, keywords: "截图识别 订单 加油 scan ocr jietu", run: edit({ kind: "fuelScan" }) });
+      }
       list.push(
         { id: "add-fuel", group: "快速记录", label: "记录加油 / 充电", hint: "F", icon: <Fuel size={16} />, keywords: "jiayou fuel 加油 充电", run: edit({ kind: "fuel" }) },
         { id: "add-wash", group: "快速记录", label: "记录洗车", hint: "W", icon: <Droplets size={16} />, keywords: "xiche wash 洗车", run: edit({ kind: "wash" }) },

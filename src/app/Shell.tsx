@@ -3,6 +3,7 @@ import {
   Car,
   ChevronDown,
   CloudOff,
+  Database,
   Home,
   ListOrdered,
   LoaderCircle,
@@ -17,7 +18,6 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PersistenceStatusSnapshot } from "../repositories/storeRepository";
-import { relativeTime } from "../ui/format";
 import { BrandMark } from "../ui/BrandMark";
 import type { Page } from "./router";
 import { useWorkspace } from "./workspace";
@@ -47,7 +47,10 @@ export function Shell({
 
   return (
     <div className="shell">
-      <a className="skip-link" href="#main">
+      <a className="skip-link" href="#main" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById("main")?.focus();
+      }}>
         跳到主要内容
       </a>
       <aside className="sidebar" aria-label="主导航">
@@ -275,9 +278,10 @@ function VehicleSwitcher() {
 
 export function describePersistence(snapshot: PersistenceStatusSnapshot | null) {
   if (!snapshot) return { tone: "pending", label: "正在连接", detail: "" };
+  const time = new Date(snapshot.updatedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   switch (snapshot.status) {
     case "saving":
-      return { tone: "pending", label: "保存中", detail: "正在写入本机数据库" };
+      return { tone: "pending", label: "保存中", detail: "正在写入账本数据库" };
     case "session_changed":
       return { tone: "error", label: "请重新登录", detail: "登录已过期或账户已切换，未提交的记录保留在原账户备份中。" };
     case "backup_unavailable":
@@ -285,8 +289,9 @@ export function describePersistence(snapshot: PersistenceStatusSnapshot | null) 
     case "save_failed":
       return { tone: "error", label: "保存失败", detail: "数据库和浏览器备份均未写入。请勿关闭窗口，立即导出 JSON 或重试。" };
     case "backend_connected":
+      return { tone: "ok", label: "已连接", detail: `已连接账本数据库 · ${time}` };
     case "backend_persisted":
-      return { tone: "ok", label: "本机已保存", detail: `已保存到本机数据库 · ${relativeTime(snapshot.updatedAt)}` };
+      return { tone: "ok", label: "已保存", detail: `已保存到账本数据库 · ${time}` };
     case "backend_empty_importing_legacy":
       return { tone: "pending", label: "正在导入", detail: "正在把浏览器中的旧数据写入数据库" };
     case "backend_unavailable_using_local_backup":
@@ -310,6 +315,8 @@ function SyncIndicator({
   const content = describePersistence(snapshot);
   const icon = refreshing ? (
     <LoaderCircle className="spin" size={15} />
+  ) : snapshot?.status === "backend_connected" ? (
+    <Database size={15} />
   ) : content.tone === "ok" ? (
     <Check size={15} />
   ) : content.tone === "warn" ? (
@@ -330,7 +337,7 @@ function SyncIndicator({
       onClick={() => void onRefresh()}
     >
       {icon}
-      {!compact && <span>{refreshing ? "刷新中" : content.label}</span>}
+      <span>{refreshing ? "刷新中" : content.label}</span>
       {!compact && !refreshing && <RefreshCw className="sync-refresh" size={13} />}
     </button>
   );

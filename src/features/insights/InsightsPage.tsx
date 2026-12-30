@@ -1,21 +1,21 @@
 import { BarChart3, Gauge, Info, Trophy } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { calculateConsumption } from "../../domain/analytics/consumption";
 import { filterByPeriod, monthlyCosts, resolvePeriod, summarizeCosts } from "../../domain/analytics/costAnalytics";
 import { calculateFuelInsights } from "../../domain/analytics/fuelAnalytics";
 import { compactDate, filterActive } from "../../shared/carData";
 import { useWorkspace } from "../../app/workspace";
-import { BarList, LineChart, StackedBars } from "../../ui/charts";
+import { BarList, LineChart, MonthlySpendingChart } from "../../ui/charts";
 import { EmptyState } from "../../ui/EmptyState";
-import { PeriodFilter, type Period } from "../../ui/PeriodFilter";
-import { km, money, num, shortMonth } from "../../ui/format";
+import { PeriodFilter, periodParams, readPeriod } from "../../ui/PeriodFilter";
+import { km, money, num } from "../../ui/format";
 import { categoryColors } from "../../ui/palette";
 
 const confidenceLabels = { none: "暂无数据", low: "样本较少", medium: "较可靠", high: "可靠" } as const;
 
-export function InsightsPage() {
-  const { vehicle, fuelRecords, washRecords, expenseRecords, openEditor } = useWorkspace();
-  const [period, setPeriod] = useState<Period>("12m");
+export function InsightsPage({ params }: { params: URLSearchParams }) {
+  const { vehicle, fuelRecords, washRecords, expenseRecords, openEditor, navigate } = useWorkspace();
+  const period = useMemo(() => readPeriod(params, "12m"), [params]);
 
   const data = useMemo(() => {
     if (!vehicle) return null;
@@ -34,6 +34,7 @@ export function InsightsPage() {
     const span = monthIndex(range.end) - monthIndex(start) + 1;
     return {
       summary,
+      range,
       consumption,
       months: monthlyCosts(filtered, Math.min(span, 36), range.end),
       truncated: span > 36,
@@ -59,13 +60,13 @@ export function InsightsPage() {
   const isEv = unit === "kWh";
 
   return (
-    <div className="page-stack">
+    <div className="page-stack insights-page">
       <header className="page-head">
         <div>
           <h1>洞察</h1>
-          <p>{vehicle.nickname} · 按所选期间的记录统计</p>
+          <p>{vehicle.nickname} · {data.summary.recordCount} 笔记录</p>
         </div>
-        <PeriodFilter value={period} onChange={setPeriod} />
+        <PeriodFilter value={period} onChange={(value) => navigate("insights", undefined, periodParams(value, "12m"))} />
       </header>
 
       <section className="kpi-grid">
@@ -73,12 +74,12 @@ export function InsightsPage() {
         <Kpi
           label="行驶里程"
           value={km(summary.distance)}
-          detail={summary.distance ? "含期初前最近一次读数至期末读数" : "记录里程后可统计"}
+          detail={summary.distance ? "含期初前最近读数" : "记录里程后可统计"}
         />
         <Kpi
           label="每公里成本"
           value={summary.costPerKm ? `${money(summary.costPerKm, true)}` : "—"}
-          detail="含加油、洗车与全部费用"
+          detail="含全部用车费用"
         />
         <Kpi
           label={isEv ? "平均电耗" : "平均油耗"}
@@ -94,24 +95,14 @@ export function InsightsPage() {
 
       <section className="card">
         <header className="card-head">
-          <h2>月度支出{data.truncated && " · 仅展示末 36 个月"}</h2>
-          <span className="card-sub">
-            {isEv ? "充电" : "加油"} {money(summary.fuel, true)} · 洗车 {money(summary.wash, true)} · 其他{" "}
-            {money(summary.expense, true)}
-          </span>
+          <h2>月度支出</h2>
+          {data.truncated && <span className="card-sub">仅展示最近 36 个月</span>}
         </header>
-        <StackedBars
-          data={data.months.map((month) => ({
-            ...month,
-            label: data.months.length > 12 ? month.month.slice(2).replace("-", "/") : shortMonth(month.month),
-          }))}
-          format={(value) => money(value, true)}
-          labelFor={(item) => item.label}
-          series={[
-            { key: "fuel", label: isEv ? "充电" : "加油", color: categoryColors.fuel },
-            { key: "wash", label: "洗车", color: categoryColors.wash },
-            { key: "expense", label: "其他费用", color: categoryColors.expense },
-          ]}
+        <MonthlySpendingChart
+          data={data.months}
+          isEv={isEv}
+          range={data.range}
+          onDetail={(range) => navigate("timeline", undefined, range)}
         />
       </section>
 
@@ -124,13 +115,14 @@ export function InsightsPage() {
             </h2>
             {consumption.recent > 0 && (
               <span className="card-sub">
-                最近 {num(consumption.recent, 1)} {unit}/100km
+                近 {Math.min(3, consumption.intervals.length)} 段均值 {num(consumption.recent, 1)} {unit}/100km
               </span>
             )}
           </header>
           {consumption.intervals.length > 0 ? (
             <>
               <LineChart
+                label={isEv ? "电耗趋势" : "油耗趋势"}
                 color={categoryColors.fuel}
                 format={(value) => `${num(value, 2)} ${unit}/100km`}
                 points={consumption.intervals.slice(-20).map((interval) => ({
@@ -138,7 +130,7 @@ export function InsightsPage() {
                   value: interval.per100km,
                   detail: `${km(interval.distance)}${interval.method === "full_tank" ? " · 满箱法" : " · 油表法"}`,
                 }))}
-                referenceLabel={`均值 ${num(consumption.average, 1)}`}
+                referenceLabel={`期间均值 ${num(consumption.average, 1)}`}
                 referenceValue={consumption.average}
               />
               <dl className="mini-stats">
@@ -146,7 +138,7 @@ export function InsightsPage() {
                   <div>
                     <dt>最省</dt>
                     <dd>
-                      {num(consumption.best.per100km, 1)} · {consumption.best.toDate}
+                      {num(consumption.best.per100km, 1)} <small>{consumption.best.toDate}</small>
                     </dd>
                   </div>
                 )}
@@ -154,7 +146,7 @@ export function InsightsPage() {
                   <div>
                     <dt>最费</dt>
                     <dd>
-                      {num(consumption.worst.per100km, 1)} · {consumption.worst.toDate}
+                      {num(consumption.worst.per100km, 1)} <small>{consumption.worst.toDate}</small>
                     </dd>
                   </div>
                 )}
@@ -186,7 +178,7 @@ export function InsightsPage() {
             <h2>{isEv ? "电价" : "油价"}走势</h2>
             <span className="card-sub">实付单价</span>
           </header>
-          <LineChart color="var(--accent)" format={(value) => `${money(value, true)}/${unit}`} points={data.stations.pricePoints} />
+          <LineChart label={isEv ? "电价走势" : "油价走势"} color="var(--accent)" format={(value) => `${money(value, true)}/${unit}`} points={data.stations.pricePoints} />
         </section>
       </div>
 

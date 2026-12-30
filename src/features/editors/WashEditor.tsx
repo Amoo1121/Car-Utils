@@ -1,4 +1,4 @@
-import { Droplets, PackagePlus, Plus, X } from "lucide-react";
+import { Check, Copy, Droplets, PackagePlus, Plus, X } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { calculateWashProductInventory, indexWashUsage } from "../../domain/analytics/washAnalytics";
 import { getWashProductPreset } from "../../domain/wash/washProductCatalog";
@@ -15,9 +15,12 @@ import {
   createWashDraft,
   getDefaultWashStepForProductCategory,
   getSuggestedWashUsageUnit,
+  repeatableSupplies,
   resolveWashCost,
+  resolveWashMaterialCost,
   resolveWashProductUsageCost,
   updateWashRecordInStore,
+  warehouseUsageDraft,
   type WashProductUsageDraft,
   type WashRecordDraft,
 } from "../../domain/wash/washService";
@@ -55,6 +58,11 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
   const isDiy = draft.washType === "diy";
   const total = resolveWashCost(draft);
   const products = useMemo(() => filterActive(washProducts), [washProducts]);
+  const previous = !existing && isDiy && !draft.products.length
+    ? activeWash.find((record) => (!record.washType || record.washType === "diy") && record.date <= draft.date)
+    : undefined;
+  const reusable = previous ? repeatableSupplies(previous, products) : [];
+  const materials = isDiy && draft.products.length ? resolveWashMaterialCost(draft) : undefined;
   const userWashRecords = useMemo(
     () => filterActive(store.washRecords).filter((record) => record.userId === user.id && record.id !== existing?.id),
     [store.washRecords, user.id, existing?.id],
@@ -87,27 +95,21 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
   }
 
   function addWarehouseProduct(product: WashProduct) {
-    const purchase = product.purchases.at(-1);
-    const capacityUnit = purchase?.capacityUnit ?? "ml";
-    // Reuse the amount used last time as a starting point.
-    const lastUsage = [...userWashRecords]
+    const last = [...userWashRecords]
+      .filter((record) => record.date <= draft.date)
       .sort((a, b) => b.date.localeCompare(a.date))
       .flatMap((record) => record.products ?? [])
       .find((item) => item.productId === product.id);
-    const row: WashProductUsageDraft = {
-      ...createEmptyWashProductUsageDraft(),
-      productId: product.id,
-      name: product.name,
-      category: product.category,
-      step: lastUsage?.step ?? getDefaultWashStepForProductCategory(product.category),
-      purchasePrice: purchase?.purchasePrice != null ? String(purchase.purchasePrice) : "",
-      capacity: purchase?.capacity != null ? String(purchase.capacity) : "",
-      capacityUnit,
-      usedAmount: lastUsage?.usedAmount != null ? String(lastUsage.usedAmount) : "",
-      usedUnit: lastUsage?.usedUnit ?? getSuggestedWashUsageUnit(capacityUnit),
-      dilutionRatio: lastUsage?.dilutionRatio ?? getWashProductPreset(product.presetId)?.defaultDilutionRatio ?? "",
-    };
-    setDraft((current) => ({ ...current, cost: "", materialCost: "", products: [row, ...current.products] }));
+    const row = warehouseUsageDraft(product, last, getWashProductPreset(product.presetId)?.defaultDilutionRatio);
+    update({ cost: "", materialCost: "", products: [row, ...draft.products] });
+  }
+
+  function repeatSupplies() {
+    const rows = reusable.map(({ product, usage }) =>
+      warehouseUsageDraft(product, usage, getWashProductPreset(product.presetId)?.defaultDilutionRatio),
+    );
+    update({ cost: "", materialCost: "", products: rows });
+    setPickerOpen(false);
   }
 
   function addManualProduct() {
@@ -257,14 +259,24 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
           <section className="editor-section">
             <header className="editor-section-head">
               <div>
-                <strong>本次用到的耗材</strong>
-                <small>选填。记录用量后会自动估算成本、扣减库存</small>
+                <strong>本次耗材{draft.products.length ? " · " + draft.products.length + " 项" : ""}</strong>
+                <small>{materials != null ? "耗材估算 " + money(materials, true) : "保存后按用量扣减库存"}</small>
               </div>
-              <button className="button button-soft button-sm" type="button" onClick={() => setPickerOpen((value) => !value)}>
-                <Plus size={15} />
+              <button className="button button-soft button-sm" type="button" aria-expanded={pickerOpen} onClick={() => setPickerOpen((value) => !value)}>
+                {pickerOpen ? <X size={15} /> : <Plus size={15} />}
                 {pickerOpen ? "收起" : "添加耗材"}
               </button>
             </header>
+
+            {previous && reusable.length > 0 && !pickerOpen && (
+              <button className="repeat-supplies" type="button" onClick={repeatSupplies}>
+                <Copy size={16} />
+                <span>
+                  <strong>沿用上次耗材 · {reusable.length} 项</strong>
+                  <small>{previous.date} · {reusable.map(({ product }) => product.name).join("、")}</small>
+                </span>
+              </button>
+            )}
 
             {pickerOpen && (
               <>
@@ -300,8 +312,8 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
                         <span className="product-tile-copy">
                           <strong>{product.name}</strong>
                           <small>
-                            {product.category}
-                            {stock.hasCapacity ? ` · 余 ${num(stock.remaining, 1)}${stock.unit}` : ""}
+                            {added ? <><Check size={12} /> 已添加</> : product.category}
+                            {!added && stock.hasCapacity ? ` · 余 ${num(stock.remaining, 1)}${stock.unit}` : ""}
                           </small>
                         </span>
                       </button>
@@ -344,7 +356,9 @@ export function WashEditor({ recordId, washType, onClose }: { recordId?: string;
         )}
 
         <div className="editor-total" aria-live="polite">
-          <span>本次花费</span>
+          <span>本次花费
+            {materials != null && <small>含耗材估算 {money(materials, true)}</small>}
+          </span>
           <strong>{total > 0 ? money(total, true) : "—"}</strong>
         </div>
 

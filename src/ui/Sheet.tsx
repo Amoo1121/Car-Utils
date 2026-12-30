@@ -39,7 +39,8 @@ export function Sheet({ open, title, subtitle, icon, tone = "accent", dirty, onC
     if (!open) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    const firstField = panel?.querySelector<HTMLElement>("[data-autofocus], input:not([type=hidden]), select, textarea");
+    const firstField = panel?.querySelector<HTMLElement>("[data-autofocus]") ??
+      panel?.querySelector<HTMLElement>("input:not([hidden], [type=hidden], [disabled]), select:not([disabled]), textarea:not([disabled])");
     (firstField ?? panel)?.focus({ preventScroll: true });
 
     const previousOverflow = document.body.style.overflow;

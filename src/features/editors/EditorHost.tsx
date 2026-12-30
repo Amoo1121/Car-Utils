@@ -21,7 +21,7 @@ export function EditorHost() {
     case "fuelScan":
       return <FuelScanEditor key={key} onClose={closeEditor} />;
     case "fuel":
-      return <FuelEditor key={key} recordId={editor.recordId} onClose={closeEditor} />;
+      return <FuelEditor key={key} recordId={editor.recordId} scannedDraft={editor.scannedDraft} onClose={closeEditor} />;
     case "wash":
       return <WashEditor key={key} recordId={editor.recordId} washType={editor.washType} onClose={closeEditor} />;
     case "expense":

@@ -12,7 +12,7 @@ import {
   type WashType,
 } from "../shared/carData";
 import { restoreExpenseRecordInStore, softDeleteExpenseRecordInStore } from "../domain/expense/expenseService";
-import { restoreFuelRecordInStore, softDeleteFuelRecordInStore } from "../domain/fuel/fuelService";
+import { restoreFuelRecordInStore, softDeleteFuelRecordInStore, type FuelRecordDraft } from "../domain/fuel/fuelService";
 import { restoreVehicleInStore, softDeleteVehicleInStore } from "../domain/vehicle/vehicleService";
 import { restoreWashProductInStore, softDeleteWashProductInStore } from "../domain/wash/washProductService";
 import { restoreWashRecordInStore, softDeleteWashRecordInStore } from "../domain/wash/washService";
@@ -24,7 +24,7 @@ import type { ThemePreference } from "./theme";
 export type EditorRequest =
   | { kind: "quick" }
   | { kind: "fuelScan" }
-  | { kind: "fuel"; recordId?: string }
+  | { kind: "fuel"; recordId?: string; scannedDraft?: FuelRecordDraft }
   | { kind: "wash"; recordId?: string; washType?: WashType }
   | { kind: "expense"; recordId?: string; category?: ExpenseCategory; renewFromId?: string }
   | { kind: "vehicle"; vehicleId?: string }

@@ -5,8 +5,23 @@ import { today } from "../domain/store/utils";
 
 export type Period = CostPeriod | DateRange;
 
+export function readPeriod(params: URLSearchParams, fallback: CostPeriod): Period {
+  const preset = params.get("period");
+  if (preset && Object.hasOwn(costPeriodLabels, preset)) return preset as CostPeriod;
+  const start = params.get("start");
+  const end = params.get("end");
+  const valid = (value: string | null): value is string =>
+    !!value && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().startsWith(value);
+  return valid(start) && valid(end) ? { start, end } : fallback;
+}
+
+export function periodParams(value: Period, fallback: CostPeriod) {
+  return typeof value === "string" ? { period: value === fallback ? undefined : value } : value;
+}
+
 export function PeriodFilter({ value, onChange }: { value: Period; onChange: (next: Period) => void }) {
-  const [lastCustom, setLastCustom] = useState<DateRange>();
+  const [lastCustom, setLastCustom] = useState<DateRange | undefined>(typeof value === "string" ? undefined : value);
   const custom = typeof value !== "string";
   const setRange = (range: DateRange) => {
     setLastCustom(range);

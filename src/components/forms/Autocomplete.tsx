@@ -26,28 +26,35 @@ export function Autocomplete({ label, value, options, onChange, placeholder }: A
 
   const showOptions = isOpen && options.length > 0;
 
+  useEffect(() => {
+    if (showOptions) document.getElementById(listId + "-" + activeIndex)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex, listId, showOptions]);
+
   function selectOption(option: AutocompleteOption) {
     onChange(option.value);
     setIsOpen(false);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Escape") {
+    if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey) return;
+    if (event.key === "Escape" && showOptions) {
+      event.preventDefault();
       setIsOpen(false);
       return;
     }
 
+    if (!options.length) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setIsOpen(true);
-      setActiveIndex((current) => Math.min(current + 1, options.length - 1));
+      setActiveIndex((current) => showOptions ? Math.min(current + 1, options.length - 1) : 0);
       return;
     }
 
     if (event.key === "ArrowUp") {
       event.preventDefault();
       setIsOpen(true);
-      setActiveIndex((current) => Math.max(current - 1, 0));
+      setActiveIndex((current) => showOptions ? Math.max(current - 1, 0) : options.length - 1);
       return;
     }
 
@@ -87,6 +94,7 @@ export function Autocomplete({ label, value, options, onChange, placeholder }: A
               id={`${listId}-${index}`}
               key={option.value}
               role="option"
+              tabIndex={-1}
               type="button"
               onClick={() => selectOption(option)}
               onMouseDown={(event) => event.preventDefault()}

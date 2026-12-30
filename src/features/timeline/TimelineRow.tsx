@@ -1,5 +1,5 @@
 import { Droplets, Fuel, Receipt, RotateCcw, Zap } from "lucide-react";
-import type { TimelineEntry } from "../../domain/timeline/timeline";
+import { fuelQuantityLabel, type TimelineEntry } from "../../domain/timeline/timeline";
 import { useWorkspace } from "../../app/workspace";
 import { dateLabel, km, money } from "../../ui/format";
 
@@ -15,14 +15,30 @@ export function TimelineRow({ entry, unit = "L" }: { entry: TimelineEntry; unit?
         {icon}
       </span>
       <span className="timeline-copy">
-        <strong>{title}</strong>
-        <small>{subtitle}</small>
+        {entry.kind === "fuel" ? (
+          <>
+            <strong title={title}>
+              {entry.record.fuelGrade ? (
+                <><span className="timeline-kind">{unit === "kWh" ? "充电" : "加油"} · </span>{entry.record.fuelGrade}</>
+              ) : title}
+            </strong>
+            <small className="timeline-fuel" title={subtitle}>
+              {entry.record.station.trim() && <span className="timeline-station">{entry.record.station.trim()}</span>}
+              <span>{fuelQuantityLabel(entry.record, unit)}</span>
+            </small>
+          </>
+        ) : (
+          <>
+            <strong title={title}>{title}</strong>
+            <small title={subtitle}>{subtitle}</small>
+          </>
+        )}
       </span>
       <span className="timeline-meta">
         <strong>{money(entry.amount, true)}</strong>
         <small>
           {dateLabel(entry.date)}
-          {entry.odometer ? ` · ${km(entry.odometer)}` : ""}
+          {entry.odometer ? <span className="timeline-distance">{km(entry.odometer)}</span> : null}
         </small>
       </span>
     </>

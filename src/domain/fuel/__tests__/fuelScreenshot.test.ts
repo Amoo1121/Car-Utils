@@ -4,11 +4,13 @@ import type { FuelRecord } from "../../store/types";
 import { fuelDiscount, updateFuelPricing } from "../fuelDraft";
 import { buildFuelRecord, createFuelDraft } from "../fuelService";
 import {
+  applyReadings,
   collectOrders,
   missingReadings,
   parseFuelScreenshot,
   possibleDuplicates,
   scanDraft,
+  suggestReadings,
   type TextBox,
 } from "../fuelScreenshot";
 
@@ -112,6 +114,38 @@ describe("screenshot readings", () => {
       fullTank: true,
     });
     expect(scanDraft([level("18:00", 40)], order, order, false).draft.fuelLevelAfter).toBe("");
+  });
+
+  it("offers but never silently assigns a reversed pair and mileage to an earlier order", () => {
+    const [current, earlier] = orders.orders;
+    const high = parseFuelScreenshot([box("油位 38%", 0.3)]);
+    const low = parseFuelScreenshot([box("油位 20%", 0.7)]);
+    const review = scanDraft([orders, high, mileage, low], earlier, current, false);
+    expect(review.draft).toMatchObject({ odometer: "", fuelLevelBefore: "", fuelLevelAfter: "" });
+    const picks = suggestReadings(review, review.draft);
+    const applied = applyReadings(review, picks, {}, false);
+    expect(applied).toMatchObject({ odometer: "8437", fuelLevelBefore: "20", fuelLevelAfter: "38" });
+    expect(applyReadings(review, picks, {}, true)).toMatchObject({ fuelLevelAfter: "100", fullTank: true });
+    expect(suggestReadings(review, applied)).toEqual({});
+    const withoutLow = scanDraft([orders, high], earlier, current, false);
+    expect(applyReadings(withoutLow, picks, {}, false)).toMatchObject({ odometer: "", fuelLevelBefore: "", fuelLevelAfter: "38" });
+    expect(applyReadings(withoutLow, picks, { fuelLevelBefore: "21" }, false).fuelLevelBefore).toBe("21");
+  });
+
+  it("never offers a combined fill across vehicle dates, duplicate levels, or manual entries", () => {
+    const [current, earlier] = orders.orders;
+    const a = parseFuelScreenshot([box("油位 35%", 0.2)]);
+    const b = parseFuelScreenshot([box("油位 60%", 0.4)]);
+    const conflicting = scanDraft([level("10:15", 20), mileage, b], earlier, current, false);
+    expect(conflicting.conflictingDay).toBe(true);
+    expect(suggestReadings(conflicting, conflicting.draft)).toEqual({});
+    const duplicate = scanDraft([a, a], current, current, false);
+    expect(suggestReadings(duplicate, duplicate.draft)).toEqual({});
+    const review = scanDraft([a, b], current, current, false);
+    expect(suggestReadings(review, { ...review.draft, fuelLevelBefore: "0" })).toEqual({});
+    expect(suggestReadings(review, { ...review.draft, fuelLevelAfter: "50" })).toEqual({});
+    const corrected = scanDraft([orders, mileage], current, current, false, earlier.date);
+    expect(corrected.draft.odometer).toBe("");
   });
 
   it("preserves receipt cents across save and edit, invalidating the total on price changes", () => {

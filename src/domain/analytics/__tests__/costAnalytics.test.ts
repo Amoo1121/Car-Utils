@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ExpenseRecord, FuelRecord, Vehicle, WashRecord } from "../../store/types";
-import { monthlyCosts, periodStart, summarizeCosts } from "../costAnalytics";
+import { monthDetailRange, monthlyCosts, periodStart, summarizeCosts } from "../costAnalytics";
+
+it("keeps monthly drill-down inside the selected dates, including partial and leap months", () => {
+  const range = { start: "2024-01-14", end: "2024-03-07" };
+  expect(monthDetailRange("2024-01", range)).toEqual({ start: "2024-01-14", end: "2024-01-31" });
+  expect(monthDetailRange("2024-02", range)).toEqual({ start: "2024-02-01", end: "2024-02-29" });
+  expect(monthDetailRange("2024-03", range)).toEqual({ start: "2024-03-01", end: "2024-03-07" });
+  const single = { start: "2026-12-22", end: "2026-12-22" };
+  expect(monthDetailRange("2026-12", single)).toEqual(single);
+});
 import { buildTimeline, groupTimelineByMonth, timelineToCsv } from "../../timeline/timeline";
 import { daysBetween, today } from "../../store/utils";
 

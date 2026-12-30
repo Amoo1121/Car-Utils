@@ -68,7 +68,7 @@ function Root() {
       <Shell page={route.page} onOpenPalette={() => setPaletteOpen(true)}>
         {route.page === "home" && <HomePage />}
         {route.page === "timeline" && <TimelinePage params={route.params} />}
-        {route.page === "insights" && <InsightsPage />}
+        {route.page === "insights" && <InsightsPage params={route.params} />}
         {route.page === "garage" && <GaragePage sub={route.sub} />}
         {route.page === "settings" && <SettingsPage sub={route.sub} />}
       </Shell>

@@ -1,4 +1,4 @@
-import type { Store, User, WashProductUsage, WashRecord, WashType } from "../store/types";
+import type { Store, User, WashProduct, WashProductUsage, WashRecord, WashType } from "../store/types";
 import {
   makeFallbackId,
   restoreEntity,
@@ -180,6 +180,36 @@ export function getSuggestedWashUsageUnit(
   return "ml";
 }
 
+export function warehouseUsageDraft(product: WashProduct, last?: WashProductUsage, defaultDilution = ""): WashProductUsageDraft {
+  const purchase = product.purchases.at(-1);
+  const capacityUnit = purchase?.capacityUnit ?? "ml";
+  const unit = getSuggestedWashUsageUnit(capacityUnit);
+  const compatible = last?.usedUnit && getSuggestedWashUsageUnit(last.usedUnit) === unit;
+  return {
+    ...createEmptyWashProductUsageDraft(),
+    productId: product.id,
+    name: product.name,
+    category: product.category,
+    step: last?.step ?? getDefaultWashStepForProductCategory(product.category),
+    purchasePrice: purchase?.purchasePrice?.toString() ?? "",
+    capacity: purchase?.capacity?.toString() ?? "",
+    capacityUnit,
+    usedAmount: compatible && last.usedAmount != null ? String(last.usedAmount) : "",
+    usedUnit: compatible ? last.usedUnit : unit,
+    dilutionRatio: last?.dilutionRatio ?? defaultDilution,
+  };
+}
+
+// Only reuse warehouse links from the previous wash. Costs are recalculated from the current bottle.
+export function repeatableSupplies(previous: WashRecord, products: WashProduct[]) {
+  if (previous.deletedAt || (previous.washType && previous.washType !== "diy")) return [];
+  const available = new Map(products.filter((p) => !p.deletedAt && p.userId === previous.userId).map((p) => [p.id, p]));
+  return (previous.products ?? []).flatMap((usage) => {
+    const product = usage.productId && available.get(usage.productId);
+    return product ? [{ product, usage }] : [];
+  });
+}
+
 export function buildWashRecord(vehicleId: string, draft: WashRecordDraft): WashRecordInput {
   const products = draft.washType === "diy" ? buildWashProductUsages(draft.products) : [];
   const materialCost = draft.washType === "diy" ? resolveWashMaterialCost(draft) : toOptionalNumber(draft.materialCost);
@@ -292,7 +322,7 @@ export function estimateWashProductCost(product: WashProductUsageDraft) {
   return (purchasePrice / capacityBase) * usedBase;
 }
 
-function resolveWashMaterialCost(draft: WashRecordDraft) {
+export function resolveWashMaterialCost(draft: WashRecordDraft) {
   const productResults = draft.products
     .filter((product) => product.name.trim())
     .map(getWashProductUsageCostResult);

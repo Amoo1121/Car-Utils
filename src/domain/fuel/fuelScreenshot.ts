@@ -218,9 +218,10 @@ export function scanDraft(
     draft.originalAmount = order.originalAmount;
   }
   const dates = new Set(scans.map((scan) => scan.vehicleDate).filter(Boolean));
-  const odometers = [...new Set(scans.flatMap((s) => s.odometers.map((r) => r.value)))];
-  const differentTrip = order !== recommended || (dates.size > 0 && !dates.has(draft.date)) || dates.size > 1;
-  if (!differentTrip && odometers.length === 1) draft.odometer = odometers[0];
+  const odometers = [...new Map(scans.flatMap((scan) => scan.odometers.map((r) => [r.value, r] as const))).values()];
+  const conflictingDay = dates.size > 1 || (dates.size === 1 && !dates.has(draft.date));
+  const differentTrip = order !== recommended || conflictingDay || Boolean(order?.date && order.date !== draft.date);
+  if (!differentTrip && odometers.length === 1) draft.odometer = odometers[0].value;
   // Only use explicit labels or nearby vehicle update times, never file order or the status-bar clock.
   const levels = scans.flatMap((scan) =>
     scan.levels.map((reading) => {
@@ -230,7 +231,7 @@ export function scanDraft(
       let role = reading.role;
       if (vehicleDate && !matchesDay) role = undefined;
       if (!role && delta && Math.abs(delta) <= 120) role = delta < 0 ? "before" : "after";
-      return { ...reading, role, date: vehicleDate, time: vehicleTime };
+      return { ...reading, source: reading, role, date: vehicleDate, time: vehicleTime };
     }),
   );
   const unique = (role: Reading["role"]) => [...new Set(levels.filter((l) => l.role === role).map((l) => l.value))];
@@ -243,7 +244,43 @@ export function scanDraft(
   }
   if (full) draft.fuelLevelAfter = "100";
   draft.fullTank = draft.fuelLevelAfter === "100";
-  return { draft, odometers, levels };
+  return { draft, odometers, levels, conflictingDay };
+}
+
+export type ScanReview = ReturnType<typeof scanDraft>;
+export type ReadingPicks = Partial<Record<"fuelLevelBefore" | "fuelLevelAfter" | "odometer", Reading>>;
+
+// Untimed screenshots are candidates, never proof of which refuel they belong to.
+// Keep each source so removing a photo also removes the picked value, but not a typed correction.
+export function suggestReadings({ levels, odometers, conflictingDay }: ScanReview, draft: FuelRecordDraft) {
+  const picks: ReadingPicks = {};
+  if (conflictingDay) return picks;
+  if (!draft.odometer && odometers.length === 1) picks.odometer = odometers[0];
+  if (draft.fuelLevelBefore || levels.some((level) => level.role || level.time)) return picks;
+  if (!draft.fuelLevelAfter && levels.length === 2 && levels[0].value !== levels[1].value) {
+    const [low, high] = [...levels].sort((a, b) => Number(a.value) - Number(b.value));
+    picks.fuelLevelBefore = low.source;
+    picks.fuelLevelAfter = high.source;
+  } else if (draft.fullTank && levels.length === 1 && levels[0].value !== "100") {
+    picks.fuelLevelBefore = levels[0].source;
+  }
+  return picks;
+}
+
+export function applyReadings(review: ScanReview, picks: ReadingPicks, edits: Partial<FuelRecordDraft>, full: boolean) {
+  const draft = { ...review.draft };
+  for (const key of ["fuelLevelBefore", "fuelLevelAfter", "odometer"] as const) {
+    const reading = picks[key];
+    if (!reading) continue;
+    const present = key === "odometer"
+      ? review.odometers.includes(reading)
+      : review.levels.some((item) => item.source === reading);
+    if (present) draft[key] = reading.value;
+  }
+  Object.assign(draft, edits);
+  if (full) draft.fuelLevelAfter = "100";
+  draft.fullTank = Number(draft.fuelLevelAfter) === 100;
+  return draft;
 }
 
 export function possibleDuplicates(draft: FuelRecordDraft, records: FuelRecord[], vehicleId: string) {

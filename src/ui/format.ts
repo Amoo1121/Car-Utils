@@ -34,10 +34,6 @@ export function monthLabel(month: string) {
   return Number(year) === now.getFullYear() ? `${Number(value)} 月` : `${year} 年 ${Number(value)} 月`;
 }
 
-export function shortMonth(month: string) {
-  return `${Number(month.slice(5, 7))}月`;
-}
-
 export function dateLabel(date: string, now = new Date()) {
   const [year, month, day] = date.split("-").map(Number);
   if (!year || !month || !day) return date;

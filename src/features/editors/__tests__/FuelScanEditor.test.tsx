@@ -26,10 +26,13 @@ function input(label: string) {
 function setup(records: FuelRecord[] = [], linesForReceipt = receipt) {
   const mutate = vi.fn<ReturnType<typeof useWorkspace>["mutate"]>(() => true);
   const close = vi.fn();
+  const openEditor = vi.fn();
   vi.mocked(useWorkspace).mockReturnValue({
     vehicle: { id: "v", nickname: "示例车" },
     fuelRecords: records,
+    allFuelRecords: records,
     mutate,
+    openEditor,
   } as unknown as ReturnType<typeof useWorkspace>);
   let serial = 0;
   const revoke = vi.fn();
@@ -43,12 +46,14 @@ function setup(records: FuelRecord[] = [], linesForReceipt = receipt) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_path: string, options: RequestInit) => {
-      const lines = (options.body as File).name === "order.png" ? linesForReceipt : ["油位 35%", "总里程 125.5km"];
+      const name = (options.body as File).name;
+      const lines = name === "order.png" ? linesForReceipt :
+        name === "after.png" ? ["油位 78%"] : ["油位 35%", "总里程 125.5km"];
       return Response.json({ boxes: lines.map((text, i) => ({ text, x: 0.1, y: 0.05 * i, width: 0.5, height: 0.02 })) });
     }),
   );
   render(<FuelScanEditor onClose={close} />);
-  return { mutate, close, revoke };
+  return { mutate, close, revoke, openEditor };
 }
 
 afterEach(() => {
@@ -136,6 +141,72 @@ describe("FuelScanEditor", () => {
     expect(input("加油后油位").value).toBe("100");
     expect(input("总里程").value).toBe("125.5");
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("reuses only the list after success and never carries readings into another order", async () => {
+    const { mutate, close, revoke } = setup();
+    fireEvent.change(input("选择加油截图"), {
+      target: { files: [file("after.png"), file("order.png"), file("reading.png")] },
+    });
+    const offer = await screen.findByRole("button", { name: /填入截图读数.*35%.*78%/ });
+    fireEvent.click(offer);
+    fireEvent.click(screen.getByRole("switch"));
+    expect(input("加油后油位").value).toBe("100");
+    fireEvent.click(screen.getByRole("switch"));
+    expect(input("加油后油位").value).toBe("78");
+    mutate.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByText("保存并继续"));
+    expect(input("加油前油位").value).toBe("35");
+    expect(input("总里程").value).toBe("125.5");
+    expect(revoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("保存并继续"));
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("实付金额")).toBeNull();
+    expect((screen.getByText("确认保存") as HTMLButtonElement).disabled).toBe(true);
+    const select = screen.getByRole("combobox", { name: /选择订单/ }) as HTMLSelectElement;
+    expect(select.value).toBe("");
+    fireEvent.change(select, { target: { value: select.options[2].value } });
+    expect(input("日期").value).toBe("2026-01-03");
+    for (const label of ["加油前油位", "加油后油位", "总里程"]) expect(input(label).value).toBe("");
+    expect(input("已加满").checked).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("retains a corrected final gauge and forgets only the reading from the removed photo", async () => {
+    setup();
+    fireEvent.change(input("选择加油截图"), { target: { files: [file("order.png"), file("reading.png")] } });
+    await screen.findByLabelText("总里程");
+    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.change(input("加油后油位"), { target: { value: "90" } });
+    expect(input("加油前油位").value).toBe("35");
+    expect(input("已加满").checked).toBe(false);
+    fireEvent.click(screen.getByTitle("移除截图 2"));
+    expect(input("加油前油位").value).toBe("");
+    expect(input("加油后油位").value).toBe("90");
+  });
+
+  it("moves verified receipt fields, not image data, into the full editor only with consent", async () => {
+    const { openEditor, mutate, close } = setup();
+    fireEvent.change(input("指定订单日期（选填）"), { target: { value: "2026-01-03" } });
+    fireEvent.change(input("选择加油截图"), { target: { files: [file("order.png"), file("reading.png")] } });
+    await screen.findByLabelText("实付金额");
+    const transfer = screen.getByText("转到完整表单");
+    expect((transfer as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: /小票应付/ }));
+    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.change(input("加油站"), { target: { value: "确认后的站名" } });
+    vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    fireEvent.click(transfer);
+    expect(openEditor).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.click(transfer);
+    expect(mutate).not.toHaveBeenCalled();
+    expect(openEditor).toHaveBeenCalledWith({ kind: "fuel", scannedDraft: {
+      date: "2026-01-03", station: "确认后的站名", fuelGrade: "92#", customFuelGrade: "", volume: "10",
+      paidAmount: "75", pricePerUnit: "8", originalAmount: 79.92, fuelLevelBefore: "35",
+      fuelLevelAfter: "100", fullTank: true, odometer: "125.5",
+    } });
   });
   it.each([
     [/小票应付/, 79.92, 4.92],

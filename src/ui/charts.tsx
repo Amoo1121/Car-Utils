@@ -1,70 +1,79 @@
-import { useId, useState } from "react";
+import { ArrowRight } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { monthDetailRange, type MonthlyCost, type DateRange } from "../domain/analytics/costAnalytics";
+import { money, monthLabel } from "./format";
+import { categoryColors } from "./palette";
 
-export type StackSeries<K extends string> = { key: K; label: string; color: string };
-
-/**
- * Stacked monthly bars. Pure SVG + CSS, no chart library.
- */
-export function StackedBars<K extends string>({
-  data,
-  series,
-  labelFor,
-  format,
-  height = 180,
-}: {
-  data: (Record<K, number> & { label: string })[];
-  series: StackSeries<K>[];
-  labelFor?: (item: Record<K, number> & { label: string }) => string;
-  format: (value: number) => string;
+export function MonthlySpendingChart({ data, range, isEv, onDetail, height = 180 }: {
+  data: MonthlyCost[];
+  range?: DateRange;
+  isEv: boolean;
+  onDetail: (range: DateRange) => void;
   height?: number;
 }) {
-  const [active, setActive] = useState<number | null>(null);
-  const totals = data.map((item) => series.reduce((sum, entry) => sum + (item[entry.key] || 0), 0));
-  const max = Math.max(...totals, 1);
-  const summary = data.map((item, index) => `${item.label} ${format(totals[index])}`).join("，");
-  const lastNonZero = totals.reduce((last, total, index) => (total > 0 ? index : last), -1);
-  const focusIndex = active != null && data[active] ? active : lastNonZero;
-  if (lastNonZero < 0) return <p className="chart-empty">此期间暂无支出</p>;
+  const bars = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState("");
+  const series = [
+    { key: "fuel", label: isEv ? "充电" : "加油" },
+    { key: "wash", label: "洗车" },
+    { key: "expense", label: "其他" },
+  ] as const;
+  const max = Math.max(0, ...data.map((item) => item.total));
+  const latest = data.reduce<MonthlyCost | undefined>((last, item) => item.total > 0 ? item : last, undefined);
+  const selected = data.find((item) => item.month === active) ?? latest;
+  const lastMonth = data.at(-1)?.month;
+  useLayoutEffect(() => {
+    const el = bars.current;
+    if (el) el.scrollLeft = el.scrollWidth - el.clientWidth;
+  }, [lastMonth, data.length, !!latest]);
 
+  if (!selected || !max) return <p className="chart-empty">此期间暂无支出</p>;
   return (
     <figure className="chart stacked-bars">
+      <figcaption>
+        <strong>{monthLabel(selected.month)} · {money(selected.total, true)}</strong>
+        <button type="button" className="link-button" onClick={() => onDetail(monthDetailRange(selected.month, range))}>
+          查看明细 <ArrowRight size={14} />
+        </button>
+      </figcaption>
       <div className="chart-legend">
-        {series.map((entry) => (
-          <span key={entry.key}>
-            <i style={{ background: entry.color }} />
-            {entry.label}
+        {series.map(({ key, label }) => (
+          <span key={key}>
+            <i style={{ background: categoryColors[key] }} />
+            {label} <strong>{money(selected[key], true)}</strong>
           </span>
         ))}
-        {focusIndex >= 0 && (
-          <strong className="chart-readout">
-            {labelFor ? labelFor(data[focusIndex]) : data[focusIndex].label} · {format(totals[focusIndex])}
-          </strong>
-        )}
       </div>
-      <div aria-label={`月度支出：${summary}`} className="bars" role="group" style={{ height }}>
+      <div aria-label="月度支出" className="bars" role="group" ref={bars} style={{ height }}>
         {data.map((item, index) => (
           <button
-            aria-label={`${item.label} ${format(totals[index])}`}
-            className={index === focusIndex ? "bar active" : "bar"}
-            key={item.label + index}
+            aria-label={[monthLabel(item.month), money(item.total, true),
+              ...series.map(({ key, label }) => label + " " + money(item[key], true))].join("，")}
+            aria-pressed={item === selected}
+            className={item === selected ? "bar active" : "bar"}
+            key={item.month}
             type="button"
-            onBlur={() => setActive(null)}
-            onFocus={() => setActive(index)}
-            onMouseEnter={() => setActive(index)}
-            onMouseLeave={() => setActive(null)}
+            onFocus={() => setActive(item.month)}
+            onClick={() => setActive(item.month)}
+            onMouseEnter={() => setActive(item.month)}
+            onKeyDown={(event) => {
+              const targets: Record<string, number> = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: data.length - 1 };
+              if (!Object.hasOwn(targets, event.key)) return;
+              event.preventDefault();
+              bars.current?.querySelectorAll("button")[targets[event.key]]?.focus();
+            }}
           >
-            <span className="bar-stack" style={{ height: `${(totals[index] / max) * 100}%` }}>
-              {series.map((entry) =>
-                item[entry.key] > 0 ? (
-                  <span
-                    key={entry.key}
-                    style={{ background: entry.color, flexGrow: item[entry.key] }}
-                    title={`${entry.label} ${format(item[entry.key])}`}
-                  />
-                ) : null,
-              )}
+            <span className="bar-track">
+              <span className="bar-stack" style={{ height: (item.total / max) * 100 + "%" }}>
+                {series.map(({ key }) => item[key] > 0 && (
+                  <span key={key} style={{ background: categoryColors[key], flexGrow: item[key] }} />
+                ))}
+              </span>
             </span>
-            <small>{item.label}</small>
+            <small>
+              {data.length > 12 ? item.month.slice(2).replace("-", "/") :
+                <>{Number(item.month.slice(5))}<span>月</span></>}
+            </small>
           </button>
         ))}
       </div>
@@ -75,6 +84,7 @@ export function StackedBars<K extends string>({
 export type LinePoint = { label: string; value: number; detail?: string };
 
 export function LineChart({
+  label,
   points,
   format,
   color = "var(--accent)",
@@ -82,6 +92,7 @@ export function LineChart({
   referenceValue,
   referenceLabel,
 }: {
+  label: string;
   points: LinePoint[];
   format: (value: number) => string;
   color?: string;
@@ -90,7 +101,7 @@ export function LineChart({
   referenceLabel?: string;
 }) {
   const gradientId = useId();
-  const [active, setActive] = useState<number | null>(null);
+  const [active, setActive] = useState<{ index: number; point: LinePoint } | null>(null);
   if (points.length === 0) return <p className="chart-empty">暂无数据</p>;
 
   const width = 600;
@@ -106,66 +117,73 @@ export function LineChart({
   const y = (value: number) => padY + (1 - (value - lo) / (hi - lo)) * (height - padY * 2);
   const path = points.map((point, index) => `${index === 0 ? "M" : "L"}${x(index).toFixed(1)},${y(point.value).toFixed(1)}`).join(" ");
   const area = `${path} L${x(points.length - 1).toFixed(1)},${height} L${x(0).toFixed(1)},${height} Z`;
-  const focus = active != null && points[active] ? active : points.length - 1;
-  const summary = points.map((point) => `${point.label} ${format(point.value)}`).join("，");
+  const focus = active && points[active.index] === active.point ? active.index : points.length - 1;
+  const point = points[focus];
+  const readout = point.label + " · " + format(point.value);
+
+  function select(position: number) {
+    const index = Math.min(points.length - 1, Math.max(0, position));
+    if (focus !== index) setActive({ index, point: points[index] });
+  }
+
+  function track(element: HTMLDivElement, clientX: number) {
+    const rect = element.getBoundingClientRect();
+    const px = ((clientX - rect.left) / rect.width) * width;
+    const nearest = Math.round(((px - padX) / (width - 2 * padX)) * (points.length - 1));
+    select(nearest);
+  }
 
   return (
     <figure className="chart line-chart">
-      <div className="chart-legend">
-        <strong className="chart-readout">
-          {points[focus].label} · {format(points[focus].value)}
-          {points[focus].detail ? <small> {points[focus].detail}</small> : null}
-        </strong>
-      </div>
-      <svg aria-label={summary} preserveAspectRatio="none" role="img" tabIndex={0}
+      <figcaption className="chart-readout">
+        <strong>{readout}</strong>
+        {referenceValue != null && referenceLabel && <span className="chart-average">{referenceLabel}</span>}
+        {point.detail && <small title={point.detail}>{point.detail}</small>}
+      </figcaption>
+      <div
+        className="chart-plot"
+        role="slider"
+        aria-label={label}
+        aria-valuemin={1}
+        aria-valuemax={points.length}
+        aria-valuenow={focus + 1}
+        aria-valuetext={[readout, point.detail].filter(Boolean).join("，")}
+        tabIndex={0}
+        style={{ height }}
+        onPointerDown={(event) => track(event.currentTarget, event.clientX)}
+        onPointerMove={(event) => track(event.currentTarget, event.clientX)}
         onKeyDown={(event) => {
-          if (event.key === "ArrowLeft") setActive(Math.max(0, focus - 1));
-          if (event.key === "ArrowRight") setActive(Math.min(points.length - 1, focus + 1));
+          const targets: Record<string, number> = {
+            ArrowLeft: focus - 1, ArrowRight: focus + 1, ArrowDown: focus - 1, ArrowUp: focus + 1,
+            Home: 0, End: points.length - 1,
+          };
+          if (!Object.hasOwn(targets, event.key)) return;
+          event.preventDefault();
+          select(targets[event.key]);
         }}
-        onBlur={() => setActive(null)}
-        viewBox={`0 0 ${width} ${height}`}>
-        <defs>
-          <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor={color} stopOpacity="0.28" />
-            <stop offset="100%" stopColor={color} stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {referenceValue != null && (
-          <g className="chart-reference">
-            <line x1="0" x2={width} y1={y(referenceValue)} y2={y(referenceValue)} />
-            {referenceLabel && (
-              <text x={width - 4} y={y(referenceValue) - 6}>
-                {referenceLabel}
-              </text>
-            )}
-          </g>
-        )}
-        <path d={area} fill={`url(#${gradientId})`} />
-        <path d={path} fill="none" stroke={color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
-        {points.map((point, index) => (
-          <g key={point.label + index}>
-            <rect
-              className="chart-hit"
-              height={height}
-              width={Math.max(width / points.length, 8)}
-              x={x(index) - Math.max(width / points.length, 8) / 2}
-              y="0"
-              onMouseEnter={() => setActive(index)}
-              onPointerDown={() => setActive(index)}
-              onMouseLeave={() => setActive(null)}
-            />
-            <circle
-              pointerEvents="none"
-              className={index === focus ? "chart-dot active" : "chart-dot"}
-              cx={x(index)}
-              cy={y(point.value)}
-              fill={color}
-              r={index === focus ? 5 : 3}
-              vectorEffect="non-scaling-stroke"
-            />
-          </g>
+      >
+        <svg aria-hidden="true" preserveAspectRatio="none" viewBox={`0 0 ${width} ${height}`}>
+          <defs>
+            <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity="0.24" />
+              <stop offset="100%" stopColor={color} stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {referenceValue != null && (
+            <line className="chart-reference" x1="0" x2={width} y1={y(referenceValue)} y2={y(referenceValue)} />
+          )}
+          <path d={area} fill={`url(#${gradientId})`} />
+          <path d={path} fill="none" stroke={color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+          <line className="chart-guide" x1={x(focus)} x2={x(focus)} y1="0" y2={height} stroke={color} />
+        </svg>
+        {points.map((p, i) => (
+          <span
+            key={i}
+            className={i === focus ? "chart-dot active" : "chart-dot"}
+            style={{ top: y(p.value), left: x(i) / width * 100 + "%", background: color }}
+          />
         ))}
-      </svg>
+      </div>
       <div className="chart-axis">
         <span>{points[0].label}</span>
         {points.length > 2 && <span>{points[Math.floor(points.length / 2)].label}</span>}

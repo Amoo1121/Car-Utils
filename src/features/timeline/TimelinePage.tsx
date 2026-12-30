@@ -7,7 +7,7 @@ import { useWorkspace } from "../../app/workspace";
 import { EmptyState } from "../../ui/EmptyState";
 import { downloadFile, money, monthLabel } from "../../ui/format";
 import { TimelineRow } from "./TimelineRow";
-import { PeriodFilter, type Period } from "../../ui/PeriodFilter";
+import { PeriodFilter, periodParams, readPeriod } from "../../ui/PeriodFilter";
 import { filterByPeriod } from "../../domain/analytics/costAnalytics";
 
 const kindOptions: { value: TimelineKind; label: string }[] = [
@@ -21,7 +21,7 @@ export function TimelinePage({ params }: { params: URLSearchParams }) {
   const trash = params.get("view") === "trash";
   const kinds = (params.get("kind")?.split(",").filter(Boolean) ?? []) as TimelineKind[];
   const [query, setQuery] = useState("");
-  const [period, setPeriod] = useState<Period>("all");
+  const period = useMemo(() => readPeriod(params, "all"), [params]);
   const [limit, setLimit] = useState(60);
   const deferredQuery = useDeferredValue(query);
   const unit = vehicle ? energyUnit(vehicle) : "L";
@@ -59,11 +59,11 @@ export function TimelinePage({ params }: { params: URLSearchParams }) {
 
   function toggleKind(kind: TimelineKind) {
     const next = kinds.includes(kind) ? kinds.filter((item) => item !== kind) : [...kinds, kind];
-    navigate("timeline", undefined, { kind: next.join(","), view: trash ? "trash" : undefined });
+    navigate("timeline", undefined, { ...periodParams(period, "all"), kind: next.join(","), view: trash ? "trash" : undefined });
   }
 
   return (
-    <div className="page-stack">
+    <div className="page-stack timeline-page">
       <header className="page-head">
         <div>
           <h1>{trash ? "回收站" : "记录"}</h1>
@@ -77,6 +77,8 @@ export function TimelinePage({ params }: { params: URLSearchParams }) {
           {!trash && entries.length > 0 && deferredQuery === query && (
             <button
               className="button button-ghost button-sm"
+              title="导出 CSV"
+              aria-label="导出 CSV"
               type="button"
               onClick={() =>
                 downloadFile(
@@ -87,17 +89,19 @@ export function TimelinePage({ params }: { params: URLSearchParams }) {
               }
             >
               <Download size={15} />
-              导出 CSV
+              <span>导出 CSV</span>
             </button>
           )}
           <button
             aria-pressed={trash}
+            title={trash ? "退出回收站" : "回收站"}
+            aria-label={trash ? "退出回收站" : `回收站${deletedCount ? ` ${deletedCount}` : ""}`}
             className={trash ? "button button-soft button-sm" : "button button-ghost button-sm"}
             type="button"
-            onClick={() => navigate("timeline", undefined, { view: trash ? undefined : "trash" })}
+            onClick={() => navigate("timeline", undefined, { ...periodParams(period, "all"), kind: kinds.join(","), view: trash ? undefined : "trash" })}
           >
             {trash ? <X size={15} /> : <Trash2 size={15} />}
-            {trash ? "退出回收站" : `回收站${deletedCount ? ` ${deletedCount}` : ""}`}
+            <span>{trash ? "退出回收站" : `回收站${deletedCount ? ` ${deletedCount}` : ""}`}</span>
           </button>
         </div>
       </header>
@@ -113,7 +117,9 @@ export function TimelinePage({ params }: { params: URLSearchParams }) {
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
-        <PeriodFilter value={period} onChange={setPeriod} />
+        <PeriodFilter value={period} onChange={(value) => navigate("timeline", undefined, {
+          ...periodParams(value, "all"), kind: kinds.join(","), view: trash ? "trash" : undefined,
+        })} />
         <div className="chip-group" role="group" aria-label="记录类型">
           {kindOptions.map((option) => (
             <button
@@ -129,10 +135,9 @@ export function TimelinePage({ params }: { params: URLSearchParams }) {
         </div>
         {filtered && (
           <button
-            className="link-button"
+            className="link-button clear-filters"
             type="button"
             onClick={() => {
-              setPeriod("all");
               setQuery("");
               navigate("timeline", undefined, { view: trash ? "trash" : undefined });
             }}

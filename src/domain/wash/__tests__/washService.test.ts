@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Store, User, WashRecord } from "../../store/types";
+import type { Store, User, WashProduct, WashRecord } from "../../store/types";
 import {
   addWashRecordToStore,
   buildWashRecord,
@@ -12,11 +12,13 @@ import {
   estimateWashProductCost,
   getDefaultWashStepForProductCategory,
   getSuggestedWashUsageUnit,
+  repeatableSupplies,
   resolveWashCost,
   resolveWashProductUsageCost,
   restoreWashRecordInStore,
   softDeleteWashRecordInStore,
   updateWashRecordInStore,
+  warehouseUsageDraft,
   type WashRecordDraft,
 } from "../washService";
 
@@ -65,6 +67,33 @@ const otherWashRecord: WashRecord = {
 };
 
 describe("washService", () => {
+  it("reuses only active warehouse links with fresh usage IDs and current bottle costs", () => {
+    const bottle: WashProduct = {
+      id: "active", name: "新版预洗液", userId: currentUser.id, category: "预洗液",
+      purchases: [
+        { id: "p1", date: "2025-12-01", capacity: 500, capacityUnit: "ml", purchasePrice: 100 },
+        { id: "p2", date: "2026-01-15", capacity: 1, capacityUnit: "L", purchasePrice: 100 },
+      ],
+    };
+    const usage = { id: "u1", name: "旧名称", productId: bottle.id, usedAmount: 15, usedUnit: "ml" as const, step: "预洗", dilutionRatio: "1:20", estimatedCost: 3 };
+    const previous = { ...baseWashRecord, products: [
+      usage, { ...usage, productId: "deleted" }, { ...usage, productId: "another" }, { name: "临时耗材" },
+    ] };
+    const matches = repeatableSupplies(previous, [
+      bottle, { ...bottle, id: "deleted", deletedAt: 5 }, { ...bottle, id: "another", userId: otherUser.id },
+    ]);
+    expect(matches).toHaveLength(1);
+    const row = warehouseUsageDraft(matches[0].product, matches[0].usage);
+    expect(row.id).not.toBe("u1");
+    expect(row).toMatchObject({ usedAmount: "15", usedUnit: "ml", name: bottle.name, dilutionRatio: "1:20", estimatedCost: "" });
+    const draft = { ...createEmptyWashDraft(), waterElectricityCost: "16", products: [row] };
+    expect(buildWashRecord("vehicle_1", draft)).toMatchObject({ materialCost: 1.5, cost: 17.5, notes: "" });
+    expect(previous.products[0]).toMatchObject({ estimatedCost: 3 });
+    expect(repeatableSupplies({ ...previous, deletedAt: 100 }, [bottle])).toEqual([]);
+    expect(repeatableSupplies({ ...previous, washType: "machine" }, [bottle])).toEqual([]);
+    expect(warehouseUsageDraft(bottle, { ...usage, usedUnit: "pcs" }).usedAmount).toBe("");
+  });
+
   it("adds a wash record for the current user", () => {
     const nextStore = addWashRecordToStore(createStore(), currentUser, buildWashRecord("vehicle_1", createDraft()), {
       id: "wash_new",

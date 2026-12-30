@@ -1,6 +1,6 @@
-import { ImagePlus, LoaderCircle, Plus, RotateCcw, X } from "lucide-react";
+import { Check, ImagePlus, LoaderCircle, Plus, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parseFuelScreenshot, type FuelOrder, type FuelScan, type Region, type TextBox } from "../../domain/fuel/fuelScreenshot";
+import { orderKey, parseFuelScreenshot, type FuelOrder, type FuelScan, type Region, type TextBox } from "../../domain/fuel/fuelScreenshot";
 
 type Photo = { file: File; url: string; scan?: FuelScan; error?: string };
 const accept = "image/jpeg,image/png,image/heic,image/heif,.heic,.heif";
@@ -103,8 +103,8 @@ function photoLabel({ scan, error }: Photo) {
   return (
     [
       scan.orders.length ? "订单 × " + scan.orders.length : "",
-      scan.odometers.length ? "里程" : "",
-      scan.levels.length ? "油位" : "",
+      scan.odometers.length === 1 ? scan.odometers[0].value + " km" : scan.odometers.length ? "里程" : "",
+      scan.levels.length === 1 ? scan.levels[0].value + "%" : scan.levels.length ? "油位" : "",
     ]
       .filter(Boolean)
       .join(" · ") || "未匹配"
@@ -114,10 +114,12 @@ function photoLabel({ scan, error }: Photo) {
 export function FuelScreenshots({
   gallery,
   order,
+  onSelect,
   onRemove,
 }: {
   gallery: ReturnType<typeof useFuelScreenshots>;
   order?: FuelOrder;
+  onSelect: (key: string) => boolean;
   onRemove: (photo: Photo) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -125,12 +127,6 @@ export function FuelScreenshots({
   const [dragging, setDragging] = useState(false);
   const { photos, add, message, busy, retry } = gallery;
   const preview = photos.find((photo) => photo.url === view);
-  const regions: Region[] = [];
-  if (preview?.scan) {
-    const { orders, odometers, levels } = preview.scan;
-    if (order && orders.includes(order)) regions.push(order.region);
-    regions.push(...[...odometers, ...levels].map((item) => item.region));
-  }
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   return (
     <div
@@ -166,24 +162,26 @@ export function FuelScreenshots({
           <small>支持一次选择多张，可分次添加</small>
         </button>
       ) : (
-        <div className="scan-gallery">
-          {photos.map((photo, index) => (
-            <div key={photo.url} className="scan-tile">
-              <button
-                type="button"
-                className="scan-thumb"
-                aria-pressed={view === photo.url}
-                title={"查看原图 " + (index + 1)}
-                onClick={() => setView(view === photo.url ? "" : photo.url)}
-              >
-                <img src={photo.url} alt={"截图 " + (index + 1)} />
-                <span>{photoLabel(photo)}</span>
-              </button>
-              <button type="button" title={"移除截图 " + (index + 1)} className="scan-remove" onClick={() => onRemove(photo)}>
-                <X size={13} />
-              </button>
-            </div>
-          ))}
+        <div className="scan-strip">
+          <div className="scan-gallery">
+            {photos.map((photo, index) => (
+              <div key={photo.url} className="scan-tile">
+                <button
+                  type="button"
+                  className="scan-thumb"
+                  aria-haspopup="dialog"
+                  title={"查看原图 " + (index + 1)}
+                  onClick={() => setView(photo.url)}
+                >
+                  <img src={photo.url} alt={"截图 " + (index + 1)} />
+                  <span title={photoLabel(photo)}>{photoLabel(photo)}</span>
+                </button>
+                <button type="button" title={"移除截图 " + (index + 1)} className="scan-remove" onClick={() => onRemove(photo)}>
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
           {photos.length < limit && (
             <button type="button" className="scan-more" title="添加截图" onClick={() => input.current?.click()}>
               <Plus size={20} />
@@ -195,8 +193,13 @@ export function FuelScreenshots({
       <div className="scan-status" role="status">
         {busy ? (
           <>
-            <LoaderCircle size={14} className="spin" /> 正在本机识别 {photos.filter((p) => p.scan || p.error).length + 1}/
+            <LoaderCircle size={14} className="spin" /> 正在识别 {photos.filter((p) => p.scan || p.error).length + 1}/
             {photos.length}
+          </>
+        ) : photos.length ? (
+          <>
+            {photos.filter((p) => p.scan).length} / {photos.length} 张已识别
+            {photos.some((photo) => photo.scan?.partial) && " · 有订单未截全"}
           </>
         ) : local ? (
           "仅在本机识别，不保存原图"
@@ -221,21 +224,90 @@ export function FuelScreenshots({
           ),
       )}
       {preview && (
-        <div className="scan-source">
-          <button type="button" className="link-button" onClick={() => setView("")}>
-            收起原图
-          </button>
-          <div>
-            <img src={preview.url} alt="原始截图预览（浏览器不支持的格式请在相册核对）" />
-            {regions.map(({ x, y, width, height }, i) => (
-              <span
-                key={i}
-                style={{ left: x * 100 + "%", top: y * 100 + "%", width: width * 100 + "%", height: height * 100 + "%" }}
-              />
-            ))}
-          </div>
-        </div>
+        <ScreenshotPreview
+          photo={preview}
+          order={order}
+          onClose={() => setView("")}
+          onSelect={(key) => {
+            if (onSelect(key)) setView("");
+          }}
+        />
       )}
     </div>
+  );
+}
+
+function regionStyle({ x, y, width, height }: Region) {
+  return { left: x * 100 + "%", top: y * 100 + "%", width: width * 100 + "%", height: height * 100 + "%" };
+}
+
+function ScreenshotPreview({ photo, order, onClose, onSelect }: {
+  photo: Photo;
+  order?: FuelOrder;
+  onClose: () => void;
+  onSelect: (key: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const orders = photo.scan?.orders ?? [];
+  const readings = photo.scan ? [...photo.scan.odometers, ...photo.scan.levels] : [];
+  const selected = order && orders.find((item) => orderKey(item) === orderKey(order));
+  const target = selected?.region ?? readings[0]?.region ?? orders[0]?.region;
+
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  useEffect(() => {
+    const area = scroller.current;
+    if (!area || !loaded || !target) return;
+    area.scrollTop = (target.y + target.height / 2) * area.scrollHeight - area.clientHeight / 2;
+    area.scrollLeft = (target.x + target.width / 2) * area.scrollWidth - area.clientWidth / 2;
+  }, [loaded, target, zoom]);
+
+  return (
+    <dialog
+      aria-label="截图预览"
+      className="scan-preview"
+      ref={dialog}
+      onCancel={onClose}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <header>
+        <strong>{orders.length && !failed ? "从原图选择订单" : "截图预览"}</strong>
+        {!failed && (
+          <button type="button" className="icon-button" title={zoom ? "缩小图片" : "放大图片"} onClick={() => setZoom(!zoom)}>
+            {zoom ? <ZoomOut size={19} /> : <ZoomIn size={19} />}
+          </button>
+        )}
+        <button type="button" className="icon-button" title="关闭预览" onClick={onClose}><X size={19} /></button>
+      </header>
+      <div ref={scroller} className="scan-source">
+        {failed ? <p role="alert">浏览器无法预览此格式，请在相册核对原图。</p> : (
+          <div className={zoom ? "zoom" : ""}>
+            <img src={photo.url} alt="加油截图" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
+            {readings.map(({ region }, i) => <span key={i} style={regionStyle(region)} />)}
+            {orders.map((item, index) => (
+              <button
+                type="button"
+                key={index}
+                style={regionStyle(item.region)}
+                aria-pressed={item === selected}
+                aria-label={["选择订单", item.date, item.time, item.paidAmount && "¥" + item.paidAmount].filter(Boolean).join(" ")}
+                onClick={() => onSelect(orderKey(item))}
+              >
+                {item === selected && <Check size={20} />}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </dialog>
   );
 }

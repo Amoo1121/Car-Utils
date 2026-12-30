@@ -36,16 +36,18 @@ function validOdometer(value: number | undefined) {
   return typeof value === "number" && value > 0 ? value : undefined;
 }
 
+export function fuelQuantityLabel(record: FuelRecord, unit: "L" | "kWh") {
+  return `${formatNumber(record.volume, 2)} ${unit} · ¥${formatNumber(paidUnitPrice(record), 2)}/${unit}`;
+}
+
 export function fuelEntry(record: FuelRecord, unit: "L" | "kWh" = "L"): TimelineEntry {
-  const parts = [`${formatNumber(record.volume, 2)} ${unit}`, `¥${formatNumber(paidUnitPrice(record), 2)}/${unit}`];
-  if (record.station.trim()) parts.unshift(record.station.trim());
   return {
     kind: "fuel",
     id: record.id,
     date: record.date,
     amount: recordCost(record),
     title: unit === "kWh" ? `充电 · ${record.fuelGrade || "未记录方式"}` : `加油 · ${record.fuelGrade || "未记录油品"}`,
-    subtitle: parts.join(" · "),
+    subtitle: [record.station.trim(), fuelQuantityLabel(record, unit)].filter(Boolean).join(" · "),
     odometer: validOdometer(record.odometer),
     deleted: isDeleted(record),
     sortKey: record.createdAt ?? 0,
